@@ -47,7 +47,15 @@ def name(attempt):
 
 def api(path):
     url = f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
-    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", url], timeout=8, stderr=subprocess.DEVNULL))
+    cmd = ["gh", "api", "--hostname", "github.com", url]
+    # A transient metadata timeout can cost a full rebuild. Retry the read
+    # once, leaving all provenance checks and the download deadline intact.
+    try:
+        data = subprocess.check_output(cmd, timeout=8, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        print("Preflight metadata timed out. Retrying once.", file=sys.stderr)
+        data = subprocess.check_output(cmd, timeout=15, stderr=subprocess.DEVNULL)
+    return json.loads(data)
 
 
 def candidate(event, ref):

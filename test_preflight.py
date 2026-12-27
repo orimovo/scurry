@@ -116,6 +116,20 @@ class Hosts(unittest.TestCase):
             listing.return_value = b"c\tsite/locales/a\x00d\tsite/locales2/a\x00"
             self.assertNotEqual(preflight.name(1), original)
 
+    def test_retry_only_transient_metadata_timeout_once(self):
+        timeout = preflight.subprocess.TimeoutExpired("gh", 8)
+        with patch.dict(os.environ, GITHUB_REPOSITORY="org/project"), patch.object(
+                preflight.subprocess, "check_output", side_effect=[timeout, b'{"id":1}']) as read:
+            self.assertEqual(preflight.api("actions/runs/1"), {"id": 1})
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(read.call_args_list[0].args, read.call_args_list[1].args)
+        for error, count in [(timeout, 2), (preflight.subprocess.CalledProcessError(1, "gh"), 1)]:
+            with patch.dict(os.environ, GITHUB_REPOSITORY="org/project"), patch.object(
+                    preflight.subprocess, "check_output", side_effect=error) as read:
+                with self.assertRaises(type(error)):
+                    preflight.api("actions/runs/1")
+                self.assertEqual(read.call_count, count)
+
     def test_failed_lookup_requests_local_build(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, MODE="restore",
                 ROLE="producer", RUNNER_TEMP=temp, GITHUB_OUTPUT=temp + "/result"), patch.object(
