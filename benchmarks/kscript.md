@@ -27,3 +27,18 @@ Re-run all jobs of the linked workflow together while GitHub allows reruns. The 
 Compare the four timing artifacts by exact test ID set. Check each producer log for compilation or an exact restore. Use job start and end timestamps from the Actions API to recompute durations.
 
 Do not extrapolate these numbers to full CI or to other repositories. The earlier four-partition control used a different revision. Establish repeatability with matched controls before replacing any required check.
+
+## Tagged beta follow-up
+
+[Run 52140652969](https://github.com/orimovo/kscript-lang/actions/runs/52140652969) checked out the same candidate and required the exact two warm runnable archives from the original trial. Scurry beta scheduled long tests first inside each nextest process, weighted the six existing exclusive cases at four slots each, and saved successful timing samples for future runs. The benchmark also enabled the existing KScript helper that links multiple explicit native probes together while running each in a separate process. VM and fast backend cases still ran separately. Production settings and required workflows did not change.
+
+| Warm pool | First version | Tagged beta | Beta runner minutes |
+|---|---:|---:|---:|
+| 4 workers | 3m 24s | [2m 51s](https://github.com/orimovo/kscript-lang/actions/runs/52140652969/job/161229597849) | 10.70 |
+| 8 workers | 2m 18s | [2m 05s](https://github.com/orimovo/kscript-lang/actions/runs/52140652969/job/161229282474) | 13.17 |
+
+The 8-worker typed-list test took 5.83s compared with 37.94s previously. The size-limit test took 9.42s compared with 27.16s. The two 4-worker measurements showed the same direction. These changes include both scheduling and native batching. A separate controlled experiment would be needed to isolate either effect.
+
+The [repeat producer](https://github.com/orimovo/kscript-lang/actions/runs/52140652969/job/161229412369) restored both caches and planned from 6,044 timing samples across 3,022 test IDs. The first observation was the checked-in history. The second came from verified beta results.
+
+The [eight-worker repeat](https://github.com/orimovo/kscript-lang/actions/runs/52140652969/job/161230242994) took 2m 18s and 13.87 runner minutes. All three beta runs had the original 3,022 successful IDs. The repeat verified history reuse but did not improve on 2m 05s. Its slowest worker ran tests for 91 seconds, including a 48.4-second documentation case. The typed-list and size-limit cases remained at 5.82s and 6.04s.
