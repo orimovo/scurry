@@ -42,3 +42,27 @@ The 8-worker typed-list test took 5.83s compared with 37.94s previously. The siz
 The [repeat producer](https://github.com/orimovo/kscript-lang/actions/runs/52140652969/job/161229412369) restored both caches and planned from 6,044 timing samples across 3,022 test IDs. The first observation was the checked-in history. The second came from verified beta results.
 
 The [eight-worker repeat](https://github.com/orimovo/kscript-lang/actions/runs/52140652969/job/161230242994) took 2m 18s and 13.87 runner minutes. All three beta runs had the original 3,022 successful IDs. The repeat verified history reuse but did not improve on 2m 05s. Its slowest worker ran tests for 91 seconds, including a 48.4-second documentation case. The typed-list and size-limit cases remained at 5.82s and 6.04s.
+
+## Full CI controls
+
+These are full manual dispatches. Each pair uses the same product sources. The Lang control enables the same site and compatibility gates on manual dispatch as the candidate. Libraries runs its original workflow unchanged as the control. Both require a passing ci-ok. The workflows exercised multiple scheduling changes together, including native partitions, Linux packaging and compatibility work in Lang. These measurements cannot isolate the effect of Scurry alone.
+
+| Repository | Original | First rollout | Runner minutes, original to rollout |
+|---|---:|---:|---:|
+| Lang | [8m07s](https://github.com/orimovo/kscript-lang/actions/runs/52142962839) | [7m17s](https://github.com/orimovo/kscript-lang/actions/runs/52142348337) | 220.3 to 250.4 |
+| Libraries | [8m56s](https://github.com/orimovo/kscript-libraries/actions/runs/52142970175) | [10m11s](https://github.com/orimovo/kscript-libraries/actions/runs/52142150730) | 135.3 to 142.9 |
+
+The last original Lang Linux host job finished at 483 seconds. In the rollout the Scurry verifier finished at 255 seconds, with all 3,022 active IDs. Offline checks ran separately. The macOS host suite finished at 432 seconds.
+
+The Libraries ten-worker pool finished at 395 seconds and reported all 109 assignments. The original 99 service commands include one generator suite now split into eleven groups. The real relay idle check still runs separately. The services gate finished at 520 seconds, compared with 529 seconds for the last original service job. The unchanged Intel desktop chain finished at 598 seconds, up from 443. This sample was slower overall.
+
+### Compare two runs
+
+Run these from the repository root with Python and an authenticated GitHub CLI while the runs remain available.
+
+```sh
+python3 benchmarks/compare.py orimovo/kscript-lang 52142962839 52142348337 --gate ci-ok
+python3 benchmarks/compare.py orimovo/kscript-libraries 52142970175 52142150730 --gate ci-ok
+```
+
+The script checks workflow path, event and successful first attempts. Wall time covers the first active job start through the last job completion. Runner minutes sum overlapping jobs separately. Initial queue delays are excluded. Check the source changes, selected tests and cache state separately. Job counts can change with partitioning. A successful comparison alone cannot establish equal coverage. These individual observations include hosted runner variation and uncontrolled dependency caches.

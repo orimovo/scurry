@@ -113,3 +113,7 @@ jobs:
 Give the reader only Actions read and Contents read on the public source. Keep project code and earlier steps trusted. Only default branch pushes attempt exchange. A missing token, expired artifact, API error, incompatible identity or failed integrity check runs the local build. Use the default cache-mode of `off` for these jobs. Tools and timing caches still work. Imported payloads cannot be re-exported. The producer action reports `shared-hit` on success.
 
 Scurry checks owner ID, source repository, default branch ancestry, workflow path, successful push, revision, attempt-specific name, runner OS and architecture, GitHub archive digest and payload digest. Exports expire after three days and payloads are limited to 512 MiB. This verifies transport and run identity. It cannot prove that a trusted workflow built the right thing. Derive the key from every relevant input including sources, dependencies, required outputs, runner image, target, toolchain and flags. Use one unique identity per exported payload. Never include secrets. Only the runnable file is shared. Discovery, scheduling, execution and verification still run in the consumer.
+
+## Compare full workflows
+
+[Full CI measurements and reproduction commands](benchmarks/kscript.md#full-ci-controls) include elapsed time and aggregate runner minutes. Use `python3 benchmarks/compare.py OWNER/REPO ORIGINAL_RUN_ID CANDIDATE_RUN_ID --gate ci-ok` with your own required job name. Check test coverage in both runs independently.
