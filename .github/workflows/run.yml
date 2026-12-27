@@ -1,0 +1,97 @@
+name: Scurry
+on:
+  workflow_call:
+    inputs:
+      config:
+        type: string
+        description: Inline YAML or JSON
+      config-file:
+        type: string
+        description: Config path in the caller checkout
+      group:
+        type: string
+        default: tests
+      workers:
+        type: string
+        description: Optional worker count override
+      cache-mode:
+        type: string
+        default: 'off'
+      cache-key:
+        type: string
+      tools-key:
+        type: string
+      tools-path:
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      indices: ${{ steps.pool.outputs.matrix }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: pool
+        uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+        with:
+          role: matrix
+          config: ${{ inputs.config }}
+          config-file: ${{ inputs.config-file }}
+          workers: ${{ inputs.workers }}
+  producer:
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+        with:
+          role: producer
+          config: ${{ inputs.config }}
+          config-file: ${{ inputs.config-file }}
+          workers: ${{ inputs.workers }}
+          group: ${{ inputs.group }}
+          cache-mode: ${{ inputs.cache-mode }}
+          cache-key: ${{ inputs.cache-key }}
+          tools-key: ${{ inputs.tools-key }}
+          tools-path: ${{ inputs.tools-path }}
+  workers:
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON(needs.matrix.outputs.indices) }}
+    steps:
+      - *checkout
+      - uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+        with:
+          role: worker
+          config: ${{ inputs.config }}
+          config-file: ${{ inputs.config-file }}
+          workers: ${{ inputs.workers }}
+          group: ${{ inputs.group }}
+          index: ${{ matrix.index }}
+          tools-key: ${{ inputs.tools-key }}
+          tools-path: ${{ inputs.tools-path }}
+          timeout: '1800'
+  verify:
+    needs: [producer, workers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+        with:
+          role: verify
+          config: ${{ inputs.config }}
+          config-file: ${{ inputs.config-file }}
+          group: ${{ inputs.group }}
+          workers: ${{ inputs.workers }}

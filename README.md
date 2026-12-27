@@ -2,6 +2,24 @@
 
 A GitHub Action that starts test workers while a producer builds, balances work by recorded duration and verifies every assigned result. Runs on standard GitHub-hosted Ubuntu runners without an external scheduler. No Scurry installation required.
 
+## Use the packaged workflow
+
+Add this to your project's GitHub Actions workflow and commit a config like the one below. For a fixed version, replace main with a reviewed commit SHA.
+
+```yaml
+on: [push, pull_request]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  test:
+    uses: orimovo/scurry/.github/workflows/run.yml@main
+    with:
+      config-file: scurry.yml
+```
+
+Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
+
 See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@<commit>` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
@@ -24,6 +42,6 @@ For other languages set `adapter: command`. Build writes a payload to `$SCURRY_A
 
 ## Caching
 
-The producer accepts `cache-mode` and `cache-key`. Default off. Seed builds cold and saves, require demands an exact hit, auto restores or builds. Use a unique key for all build inputs including the candidate tree, compiler, OS, target, feature set, paths and catalogue. Use separate caches for tools and dependencies before the action. Never trust a cache from an untrusted producer. Test results are always recomputed.
+The producer accepts `cache-mode` and `cache-key`. Default off. Seed builds cold and saves, require demands an exact hit, auto restores or builds. Use a unique key for all build inputs including the candidate tree, compiler, OS, target, feature set, paths and catalogue. Set tools-key and tools-path for a separate layer restored before prepare. The producer saves those paths after prepare. Include the tool versions and dependency lock digest in the key. Make prepare check the restored tools and install missing ones. Keep secrets and executable code from untrusted sources out of caches. Never trust a cache from an untrusted producer. Test results are always recomputed.
 
 This experimental version uses fixed assignments per run. A failed worker fails the run. Treat config as executable repository code and never run untrusted branches under privileged triggers. Requires Python 3, Ruby for YAML and the GitHub CLI, all provided on standard Ubuntu runners.
