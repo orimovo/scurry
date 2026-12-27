@@ -44,6 +44,7 @@ def wait(env):
     root = f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{run}"
     deadline = time.monotonic() + timeout
     failures = 0
+    polls = 0
     print(f"Worker ready. Waiting for {len(names)} artifact(s) from run {run}.", flush=True)
     while time.monotonic() < deadline:
         try:
@@ -53,9 +54,15 @@ def wait(env):
                     producers.clear()
             if not producers:
                 data = pages(root + "/artifacts?per_page=100", deadline)
-                seen = {a["name"] for page in data for a in page["artifacts"]
-                        if not a["expired"] and a["workflow_run"]["id"] == run}
-                if names <= seen:
+                seen = {}
+                for page in data:
+                    for item in page["artifacts"]:
+                        key = item["name"]
+                        if key in names and not item["expired"] and item["workflow_run"]["id"] == run:
+                            seen.setdefault(key, set()).add(item["id"])
+                if any(len(ids) > 1 for ids in seen.values()):
+                    raise ValueError("ambiguous artifact name, use attempt-specific inputs")
+                if names <= seen.keys():
                     print("All requested artifacts are available.")
                     return
             failures = 0
@@ -63,7 +70,10 @@ def wait(env):
             failures += 1
             if failures >= 3:
                 raise
-        time.sleep(max(0, min(interval, deadline - time.monotonic())))
+        # Long cold builds should not exhaust a shared API allowance.
+        polls += 1
+        pause = interval if polls < 6 else max(interval, min(45, 2 * polls))
+        time.sleep(max(0, min(pause, deadline - time.monotonic())))
     raise TimeoutError("Scurry artifact wait expired")
 
 

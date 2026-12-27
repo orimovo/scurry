@@ -7,12 +7,17 @@ import wait_artifacts as w
 
 ENV = dict(GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="11", GITHUB_RUN_ATTEMPT="1",
            NAMES="cli\n  libs\n", TIMEOUT="90", INTERVAL="5")
-CLI = dict(name="cli", expired=False, workflow_run={"id": 11})
-LIB = dict(CLI, name="libs")
+CLI = dict(id=10, name="cli", expired=False, workflow_run={"id": 11})
+LIB = dict(CLI, id=11, name="libs")
 READY = [dict(artifacts=[CLI]), dict(artifacts=[LIB])]
 
 
 class Worker(unittest.TestCase):
+    def test_duplicate_live_artifacts_do_not_select_a_random_attempt(self):
+        ambiguous = [dict(artifacts=[CLI, LIB, dict(LIB, id=22)])]
+        with patch.object(w, "pages", return_value=ambiguous), self.assertRaises(ValueError):
+            w.wait(ENV)
+
     @patch.object(w.time, "sleep")
     def test_only_live_exact_names_in_run_across_pages(self, sleep):
         for wrong in [dict(LIB, expired=True), dict(LIB, name="libs-1"), dict(LIB, workflow_run={"id": 12})]:
