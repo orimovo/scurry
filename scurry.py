@@ -51,9 +51,12 @@ def wait(name, timeout, interval):
     endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts"
     deadline = time.monotonic() + timeout
     errors = 0
-    while time.monotonic() < deadline:
-        response = subprocess.run(["gh", "api", endpoint + "?name=" + name],
-                                  capture_output=True, text=True, timeout=30)
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            response = subprocess.run(["gh", "api", endpoint + "?name=" + name],
+                                      capture_output=True, text=True, timeout=min(30, remaining))
+        except subprocess.TimeoutExpired:
+            response = subprocess.CompletedProcess([], 1, "", "GitHub API request timed out")
         if response.returncode:
             errors += 1
             if errors >= 3:
@@ -97,11 +100,11 @@ def main():
         name = f"scurry-{group}-{os.environ['GITHUB_RUN_ATTEMPT']}"
         (root / "name").write_text(name)
         role = os.environ["ROLE"]
-        if role == "producer" and "build" not in cfg:
+        if role in ("producer", "matrix") and "build" not in cfg:
             raise ValueError("producer requires a build command")
         workers = int(os.environ["WORKERS"] or cfg.get("workers", 1))
         index = int(os.environ["INDEX"])
-        if role not in ("producer", "worker", "verify") or not 0 <= index < workers <= 256:
+        if role not in ("producer", "worker", "verify", "matrix") or not 0 <= index < workers <= 256:
             raise ValueError("invalid role, worker count or index")
         if int(os.environ["INTERVAL"]) < 2 or not 1 <= int(os.environ["TIMEOUT"]) <= 3600:
             raise ValueError("invalid poll interval or timeout")
@@ -109,7 +112,8 @@ def main():
         (root / "config.json").write_text(json.dumps(cfg))
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"name={name}\nindex={index}", file=output)
-        if role != "verify" and "prepare" in cfg:
+            print(f"matrix={json.dumps(list(range(workers)))}", file=output)
+        if role in ("producer", "worker") and "prepare" in cfg:
             shell(cfg["prepare"])
         return
     cfg = schedule.read(root / "config.json")
@@ -131,7 +135,12 @@ def main():
         options = root / "schedule.json"
         options.write_text(json.dumps(settings))
         tests = schedule.read(inventory)
+        if not isinstance(tests, dict) or not tests:
+            raise ValueError("expected a nonempty inventory object")
         shards = schedule.plan(options, tests, cfg["workers"])
+        if "history" in settings:
+            matches = tests.keys() & schedule.read_times(Path(settings["history"])).keys()
+            print(f"Matched historical durations for {len(matches)}/{len(tests)} tests")
         plan.write_text(json.dumps(shards))
         print(f"Planned {len(tests)} tests across {len(shards)} workers")
     elif op == "run":

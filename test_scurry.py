@@ -56,6 +56,15 @@ class Polling(unittest.TestCase):
             scurry.wait("bundle", 60, 5)
         self.assertEqual(run.call_count, 3)
 
+    @patch("scurry.time.sleep")
+    @patch("scurry.subprocess.run")
+    def test_api_timeout_retries_inside_deadline(self, run, sleep):
+        run.side_effect = [subprocess.TimeoutExpired(["gh"], 4),
+                           subprocess.CompletedProcess([], 0, '{"artifacts":[{"name":"ok","expired":false}]}')]
+        scurry.wait("ok", 5, 2)
+        self.assertLessEqual(run.call_args.kwargs["timeout"], 5)
+        sleep.assert_called_once_with(2)
+
     @patch("scurry.time.monotonic", side_effect=[0, 1, 4, 5])
     @patch("scurry.time.sleep")
     @patch("scurry.subprocess.run")
@@ -98,6 +107,9 @@ PYTHON""",
                                env=env, cwd=folder, check=True)
                 return folder / "scurry"
 
+            matrix = step("matrix", "setup")
+            self.assertFalse((matrix.parent / "ready").exists())
+            self.assertIn("matrix=[0, 1]", (matrix.parent / "outputs").read_text())
             workers = [step("worker", "setup", i) for i in range(2)]
             producer = step("producer", "setup")
             step("producer", "build")
