@@ -13,14 +13,14 @@ permissions:
   contents: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.2.0-beta.1
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.1
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.2.0-beta.1` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.1` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
@@ -101,7 +101,7 @@ In the consumer, pin the exact source revision you want to run. Replace both pla
 ```yaml
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.2.0-beta.1
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.1
     with:
       config-file: .scurry.yml
       share-key: linux-24.04-compiler-v3-<complete-input-digest>
@@ -117,3 +117,55 @@ Scurry checks owner ID, source repository, default branch ancestry, workflow pat
 ## Compare full workflows
 
 [Full CI measurements and reproduction commands](benchmarks/kscript.md#full-ci-controls) include elapsed time and aggregate runner minutes. Use `python3 benchmarks/compare.py OWNER/REPO ORIGINAL_RUN_ID CANDIDATE_RUN_ID --gate ci-ok` with your own required job name. Check test coverage in both runs independently.
+
+## Preflight (beta)
+
+Set `preflight` on the Scurry action or reusable workflow. The default is
+`off`. Use `save` on same-repository pull requests to main in
+`.github/workflows/prebuild.yml`, and `restore` in read-only merge CI.
+Check out the exact PR head when saving. Cancel superseded runs by PR number.
+The reusable workflow selects the head automatically for saves.
+
+```yaml
+- uses: orimovo/scurry@v0.3.0-beta.1
+  with:
+    role: producer
+    config-file: scurry.yml
+    preflight: restore
+    preflight-key: ${{ steps.identity.outputs.key }}
+```
+
+For a build-only PR job, run the same build command and save its output
+without launching workers. To restore a standalone file, use this same
+step with `restore` and build locally unless `steps.bundle.outputs.preflight-hit == 'true'`.
+Validate the file format before installing it.
+
+```yaml
+- id: bundle
+  uses: orimovo/scurry@v0.3.0-beta.1
+  with:
+    role: preflight
+    preflight: save
+    preflight-path: target/tests.tar.zst
+    preflight-key: ${{ steps.identity.outputs.key }}
+```
+
+Supply the same nonempty key on both sides. Include every external input,
+compiler version, target, flags and any embedded paths or commit IDs.
+Scurry adds the tracked Git tree, OS, architecture and hosted image version.
+Optional `preflight-exclude` accepts whitespace-separated literal paths
+only for files you have verified cannot affect the build.
+
+Use checkout depth 2 or greater for Mergify merge-queue pushes. The second
+parent must be the latest PR head. A manual dispatch on a non-main,
+non-default branch can benchmark its own PR head. Grant contents and
+Actions read access. Only a successful matching PR workflow in this repo,
+its current attempt and a digest-verified artifact qualify. Artifacts
+expire after two days. Each contains one regular file of at most 1 GiB.
+Trust all same-repo PR authors and their workflows. Never consume these
+outputs in privileged jobs, signing or releases.
+
+On a miss the producer continues with its usual cache and local build.
+Seed and require modes retain their original behavior. A hit skips only
+the build. Discovery, scheduling, test execution and coverage checks run
+again. Count PR jobs as well as queue jobs when comparing runner time.

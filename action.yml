@@ -2,8 +2,17 @@ name: Scurry
 description: Start workers alongside a build, distribute tests and verify exact coverage
 inputs:
   role:
-    description: matrix, required, producer, worker or verify
+    description: matrix, required, producer, worker, verify or preflight
     required: true
+  preflight:
+    description: off, save a PR build or restore a verified build in read-only CI
+    default: 'off'
+  preflight-key:
+    description: Build identity including external inputs, toolchain and flags
+  preflight-path:
+    description: Workspace-relative file for the standalone preflight role
+  preflight-exclude:
+    description: Optional whitespace-separated literal paths outside the build inputs
   required-name:
     description: Name of a required command for this job
   config:
@@ -43,6 +52,9 @@ inputs:
   reuse-token:
     description: Optional read-only Actions credential for the source repository
 outputs:
+  preflight-hit:
+    description: Verified PR artifact restored
+    value: ${{ steps.preflight.outputs.hit }}
   shared-hit:
     description: Verified shared artifact restored
     value: ${{ steps.shared.outputs.hit }}
@@ -73,6 +85,7 @@ runs:
         path: ${{ inputs.tools-path }}
         key: scurry-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tools-key }}
     - id: setup
+      if: inputs.role != 'preflight'
       shell: bash
       env:
         REQUIRED_NAME: ${{ inputs.required-name }}
@@ -99,6 +112,18 @@ runs:
           *) exit 1 ;;
         esac
         python3 "$GITHUB_ACTION_PATH/scurry.py" setup
+    - id: preflight
+      if: inputs.role == 'preflight' || (inputs.role == 'producer' && inputs.preflight == 'restore' && inputs.cache-mode != 'require' && inputs.cache-mode != 'seed')
+      shell: bash
+      env:
+        MODE: ${{ inputs.preflight }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        ROLE: ${{ inputs.role }}
+        BUILD_KEY: ${{ inputs.preflight-key }}
+        FILE: ${{ inputs.preflight-path }}
+        EXCLUDE: ${{ inputs.preflight-exclude }}
+        GH_TOKEN: ${{ inputs.preflight == 'restore' && github.token || '' }}
+      run: python3 -I "$GITHUB_ACTION_PATH/preflight.py"
     - if: steps.shared.outputs.hit == 'true'
       shell: bash
       run: mv "$RUNNER_TEMP/scurry-import/bundle/tests.tar.zst" "$RUNNER_TEMP/scurry/bundle/tests.tar.zst"
@@ -130,13 +155,13 @@ runs:
         restore-keys: |
           scurry-history-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.history }}:
     - id: restore
-      if: inputs.role == 'producer' && (inputs.cache-mode == 'auto' || inputs.cache-mode == 'require')
+      if: inputs.role == 'producer' && steps.preflight.outputs.hit != 'true' && (inputs.cache-mode == 'auto' || inputs.cache-mode == 'require')
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
       with:
         path: ${{ runner.temp }}/scurry/bundle/tests.tar.zst
         key: scurry-v1-${{ inputs.cache-key }}
         fail-on-cache-miss: ${{ inputs.cache-mode == 'require' }}
-    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true' && steps.shared.outputs.hit != 'true'
+    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true' && steps.shared.outputs.hit != 'true' && steps.preflight.outputs.hit != 'true'
       shell: bash
       env:
         MODE: ${{ inputs.cache-mode }}
@@ -146,6 +171,23 @@ runs:
     - if: inputs.role == 'producer'
       shell: bash
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" plan
+    - id: seed
+      if: inputs.role == 'producer' && inputs.preflight == 'save'
+      shell: bash
+      env:
+        MODE: save
+        ROLE: producer
+        BUILD_KEY: ${{ inputs.preflight-key }}
+        EXCLUDE: ${{ inputs.preflight-exclude }}
+      run: python3 -I "$GITHUB_ACTION_PATH/preflight.py"
+    - if: steps.seed.outputs.name != '' || steps.preflight.outputs.name != ''
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.seed.outputs.name || steps.preflight.outputs.name }}
+        path: ${{ runner.temp }}/${{ steps.seed.outputs.name || steps.preflight.outputs.name }}/payload
+        if-no-files-found: error
+        retention-days: 2
+        compression-level: 0
     - id: export
       if: inputs.role == 'producer' && github.event_name == 'push' && github.ref_type == 'branch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.export-artifact == 'true' && inputs.reuse-from == ''
       shell: bash
@@ -181,7 +223,7 @@ runs:
         path: ${{ runner.temp }}/producer-failed.txt
         retention-days: 1
         if-no-files-found: error
-    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true' && (inputs.cache-mode == 'seed' || inputs.cache-mode == 'auto')
+    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true' && steps.preflight.outputs.hit != 'true' && (inputs.cache-mode == 'seed' || inputs.cache-mode == 'auto')
       uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
       with:
         path: ${{ runner.temp }}/scurry/bundle/tests.tar.zst

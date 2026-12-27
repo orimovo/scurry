@@ -1,0 +1,163 @@
+"""Move one opaque build product from a same-repository PR to read-only CI."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from urllib.parse import quote
+import zipfile
+
+LIMIT = 1024 ** 3
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def fingerprint(revision):
+    excluded = sorted(set(os.environ.get("EXCLUDE", "").split()))
+    if not excluded:
+        return git("rev-parse", revision + "^{tree}")
+    for path in excluded:
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", path) or ".." in path:
+            raise ValueError("invalid excluded source path")
+    listing = subprocess.check_output(["git", "ls-tree", "-rz", revision])
+    prefixes = [path.rstrip("/").encode() for path in excluded]
+    digest = hashlib.sha256()
+    for entry in listing.split(b"\0"):
+        if entry:
+            path = entry.split(b"\t", 1)[1]
+            if not any(path == p or path.startswith(p + b"/") for p in prefixes):
+                digest.update(entry + b"\0")
+    return digest.hexdigest()
+
+
+def name(attempt):
+    inputs = [fingerprint("HEAD"), os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"],
+              os.environ["ImageVersion"], os.environ["BUILD_KEY"]]
+    if not all(item.strip() for item in inputs):
+        raise ValueError("missing build identity")
+    return f"scurry-preflight-{hashlib.sha256(json.dumps(inputs).encode()).hexdigest()}-{attempt}"
+
+
+def api(path):
+    url = f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
+    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", url], timeout=8, stderr=subprocess.DEVNULL))
+
+
+def candidate(event, ref):
+    if event == "push" and ref.startswith("refs/heads/mergify/merge-queue/"):
+        parents = git("show", "-s", "--format=%P", "HEAD").split()
+        if len(parents) == 2:
+            return parents[1]
+    elif event == "workflow_dispatch" and ref.startswith("refs/heads/") and ref not in ("refs/heads/main", "refs/heads/" + os.environ.get("DEFAULT_BRANCH", "main")):
+        return git("rev-parse", "HEAD")
+    raise ValueError("not a queue commit or branch benchmark")
+
+
+def locate(head):
+    repo = int(os.environ["GITHUB_REPOSITORY_ID"])
+    runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=50")["workflow_runs"]
+    run = next(r for r in runs if r["path"] == ".github/workflows/prebuild.yml")
+    pr, = run["pull_requests"]
+    if not (run["status"] == "completed" and run["conclusion"] == "success"
+            and run["event"] == "pull_request" and run["head_sha"] == pr["head"]["sha"] == head
+            and run["repository"]["id"] == run["head_repository"]["id"] == repo
+            and pr["base"]["repo"]["id"] == pr["head"]["repo"]["id"] == repo
+            and pr["base"]["ref"] == "main" and pr["head"]["ref"] == run["head_branch"]
+            and api("git/ref/heads/" + quote(run["head_branch"], safe="/"))["object"]["sha"] == head):
+        raise ValueError("untrusted or superseded PR build")
+    key = name(run["run_attempt"])
+    item, = api(f"actions/runs/{run['id']}/artifacts?name={key}")["artifacts"]
+    origin = item["workflow_run"]
+    if not (item["name"] == key and not item["expired"] and origin["id"] == run["id"]
+            and origin["head_sha"] == head and origin["repository_id"] == origin["head_repository_id"] == repo
+            and 0 < item["size_in_bytes"] <= LIMIT + 1048576):
+        raise ValueError("wrong or expired artifact")
+    return item
+
+
+def unpack(path, item, destination):
+    if path.stat().st_size != item["size_in_bytes"]:
+        raise ValueError("wrong artifact length")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    if item["digest"] != "sha256:" + digest.hexdigest():
+        raise ValueError("wrong artifact digest")
+    with zipfile.ZipFile(path) as archive:
+        entry, = archive.infolist()
+        if (entry.filename != "payload" or not 0 < entry.file_size <= LIMIT
+                or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG)):
+            raise ValueError("unexpected payload")
+        with archive.open(entry) as src, destination.open("xb") as out:
+            shutil.copyfileobj(src, out)
+
+
+def restore(destination):
+    head = candidate(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"])
+    if git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"] or fingerprint(head) != fingerprint("HEAD"):
+        raise ValueError("queue inputs changed")
+    item = locate(head)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        path = Path(tmp) / "artifact.zip"
+        url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{item['id']}/zip"
+        with path.open("xb") as out:
+            subprocess.run(["gh", "api", "--hostname", "github.com", "--allow-escape-sequences", url],
+                           stdout=out, stderr=subprocess.DEVNULL, timeout=45, check=True)
+        payload = path.with_name("payload")
+        unpack(path, item, payload)
+        payload.replace(destination)
+    print(f"Verified Preflight run {item['workflow_run']['id']} for {head}")
+
+
+def save(source):
+    if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+        raise ValueError("Preflight saves require pull_request")
+    pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    if not (pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == int(os.environ["GITHUB_REPOSITORY_ID"])
+            and pr["base"]["ref"] == "main" and git("rev-parse", "HEAD") == pr["head"]["sha"]):
+        raise ValueError("expected same-repository PR head targeting main")
+    if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= LIMIT:
+        raise ValueError("expected one regular file up to 1 GiB")
+    key = name(os.environ["GITHUB_RUN_ATTEMPT"])
+    directory = Path(os.environ["RUNNER_TEMP"]) / key
+    directory.mkdir()
+    shutil.copyfile(source, directory / "payload")
+    return "name=" + key
+
+
+def main():
+    mode = os.environ["MODE"]
+    root = Path(os.environ["RUNNER_TEMP"])
+    if os.environ["ROLE"] == "producer":
+        path = root / "scurry/bundle/tests.tar.zst"
+    else:
+        path = Path(os.environ["FILE"])
+        if not path.name or path.is_absolute() or ".." in path.parts or Path.cwd() not in path.resolve().parents:
+            raise ValueError("expected a workspace-relative file")
+    if mode == "save":
+        result = save(path)
+    elif mode == "restore":
+        try:
+            restore(path)
+        except Exception as error:
+            print(f"Preflight miss ({type(error).__name__}). Build locally.")
+            result = "hit=false"
+        else:
+            result = "hit=true"
+    else:
+        raise SystemExit("Expected save or restore")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(result, file=output)
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,13 @@ on:
       reuse-token:
         required: false
     inputs:
+      preflight:
+        type: string
+        default: 'off'
+      preflight-key:
+        type: string
+      preflight-exclude:
+        type: string
       share-key:
         type: string
       export-artifact:
@@ -48,8 +55,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ inputs.preflight == 'save' && github.event.pull_request.head.sha || github.sha }}
       - id: pool
-        uses: orimovo/scurry@v0.2.0-beta.1
+        uses: orimovo/scurry@v0.3.0-beta.1
         with:
           role: matrix
           config: ${{ inputs.config }}
@@ -66,7 +75,7 @@ jobs:
         name: ${{ fromJSON(needs.matrix.outputs.required) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.2.0-beta.1
+      - uses: orimovo/scurry@v0.3.0-beta.1
         with:
           role: required
           required-name: ${{ matrix.name }}
@@ -79,9 +88,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.2.0-beta.1
+      - uses: orimovo/scurry@v0.3.0-beta.1
         with:
           role: producer
+          preflight: ${{ inputs.preflight }}
+          preflight-key: ${{ inputs.preflight-key }}
+          preflight-exclude: ${{ inputs.preflight-exclude }}
           reuse-from: ${{ inputs.reuse-from }}
           reuse-token: ${{ secrets.reuse-token }}
           share-key: ${{ inputs.share-key }}
@@ -104,7 +116,7 @@ jobs:
         index: ${{ fromJSON(needs.matrix.outputs.indices) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.2.0-beta.1
+      - uses: orimovo/scurry@v0.3.0-beta.1
         with:
           role: worker
           config: ${{ inputs.config }}
@@ -121,7 +133,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.2.0-beta.1
+      - uses: orimovo/scurry@v0.3.0-beta.1
         with:
           role: verify
           config: ${{ inputs.config }}

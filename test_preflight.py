@@ -1,0 +1,107 @@
+"""Verify exact PR identity, queue ancestry and host integrity without GitHub credentials."""
+import hashlib
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import preflight
+
+
+class Hosts(unittest.TestCase):
+    def test_only_queue_parent_or_branch_dispatch(self):
+        with patch.object(preflight, "git", return_value="base latest"):
+            self.assertEqual(preflight.candidate("push", "refs/heads/mergify/merge-queue/item"), "latest")
+        for event, ref in [("push", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main"),
+                           ("push", "refs/heads/topic"), ("pull_request", "refs/pull/1/merge")]:
+            with self.assertRaises(ValueError):
+                preflight.candidate(event, ref)
+
+    def test_changed_tree_never_downloads(self):
+        with patch.object(preflight, "candidate", return_value="head"), patch.object(
+                preflight, "git", side_effect=["sha", "a", "b"]), patch.object(preflight, "locate") as lookup, patch.dict(
+                    os.environ, GITHUB_SHA="sha", GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/mergify/merge-queue/q"):
+            with self.assertRaises(ValueError):
+                preflight.restore(Path("unused"))
+            lookup.assert_not_called()
+
+    def test_only_completed_matching_same_repo_latest_run(self):
+        pr = dict(head=dict(sha="head", ref="branch", repo=dict(id=1)), base=dict(ref="main", repo=dict(id=1)))
+        run = dict(status="completed", conclusion="success", event="pull_request", head_sha="head",
+                   head_branch="branch", repository=dict(id=1), head_repository=dict(id=1), id=2,
+                   path=".github/workflows/prebuild.yml", pull_requests=[pr], run_attempt=1)
+        artifact = dict(name="key", expired=False, size_in_bytes=32,
+                        workflow_run=dict(id=2, head_sha="head", repository_id=1, head_repository_id=1))
+        branch = dict(sha="head")
+        def locate():
+            responses = [dict(workflow_runs=[run]), dict(object=branch), dict(artifacts=[artifact])]
+            with patch.dict(os.environ, GITHUB_REPOSITORY_ID="1"), patch.object(
+                    preflight, "api", side_effect=responses), patch.object(preflight, "name", return_value="key"):
+                return preflight.locate("head")
+        self.assertEqual(locate(), artifact)
+        for item, key, value in [(run, "conclusion", "failure"), (run, "event", "push"),
+                                 (run, "head_repository", {"id": 9}), (branch, "sha", "newer"),
+                                 (artifact, "expired", True), (artifact, "name", "other"),
+                                 (artifact["workflow_run"], "id", 8)]:
+            with patch.dict(item, {key: value}), self.assertRaises(ValueError):
+                locate()
+
+    def test_integrity_and_member_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "artifact.zip"
+            for member in ("../payload", "payload"):
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr(member, b"fixture")
+                item = dict(size_in_bytes=path.stat().st_size, digest="invalid")
+                dest = root / "file"
+                with self.assertRaises(ValueError):
+                    preflight.unpack(path, item, dest)
+                item["digest"] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+                if member == "payload":
+                    preflight.unpack(path, item, dest)
+                    self.assertEqual(dest.read_bytes(), b"fixture")
+                else:
+                    with self.assertRaises(ValueError):
+                        preflight.unpack(path, item, dest)
+                    self.assertFalse(dest.exists())
+
+    def test_literal_path_and_platform_binding(self):
+        with patch.dict(os.environ, EXCLUDE="site/locales", ImageVersion="1", RUNNER_OS="Linux",
+                        RUNNER_ARCH="X64", BUILD_KEY="rust"), patch.object(
+                            preflight.subprocess, "check_output") as listing:
+            listing.return_value = b"a\tsite/locales/a\x00b\tsite/locales2/a\x00"
+            original = preflight.name(1)
+            listing.return_value = b"c\tsite/locales/a\x00b\tsite/locales2/a\x00"
+            self.assertEqual(preflight.name(1), original)
+            for key in ("ImageVersion", "RUNNER_ARCH", "RUNNER_OS", "BUILD_KEY"):
+                with patch.dict(os.environ, {key: "changed"}):
+                    self.assertNotEqual(preflight.name(1), original)
+            listing.return_value = b"c\tsite/locales/a\x00d\tsite/locales2/a\x00"
+            self.assertNotEqual(preflight.name(1), original)
+
+    def test_failed_lookup_requests_local_build(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, MODE="restore",
+                ROLE="producer", RUNNER_TEMP=temp, GITHUB_OUTPUT=temp + "/result"), patch.object(
+                    preflight, "restore", side_effect=TimeoutError):
+            preflight.main()
+            self.assertEqual(Path(temp, "result").read_text(), "hit=false\n")
+
+    def test_save_requires_same_repo_head(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request",
+                GITHUB_EVENT_PATH=temp + "/event", GITHUB_REPOSITORY_ID="1", RUNNER_TEMP=temp,
+                GITHUB_RUN_ATTEMPT="1"), patch.object(preflight, "git", return_value="head"), patch.object(
+                    preflight, "name", return_value="key"):
+            source = Path(temp, "input")
+            source.write_bytes(b"data")
+            for repo, sha in [(2, "head"), (1, "other"), (1, "head")]:
+                pr = dict(base=dict(ref="main", repo=dict(id=1)), head=dict(sha=sha, repo=dict(id=repo)))
+                Path(temp, "event").write_text(preflight.json.dumps(dict(pull_request=pr)))
+                if repo == 1 and sha == "head":
+                    self.assertEqual(preflight.save(source), "name=key")
+                    self.assertEqual(Path(temp, "key/payload").read_bytes(), b"data")
+                else:
+                    with self.assertRaises(ValueError):
+                        preflight.save(source)
