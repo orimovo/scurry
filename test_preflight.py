@@ -48,6 +48,40 @@ class Hosts(unittest.TestCase):
             with patch.dict(item, {key: value}), self.assertRaises(ValueError):
                 locate()
 
+    def test_running_run_requires_exact_successful_upload(self):
+        pr = dict(head=dict(sha="head", ref="branch", repo=dict(id=1)), base=dict(ref="main", repo=dict(id=1)))
+        run = dict(status="in_progress", conclusion=None, event="pull_request", head_sha="head",
+                   head_branch="branch", repository=dict(id=1), head_repository=dict(id=1), id=2,
+                   path=".github/workflows/prebuild.yml", pull_requests=[pr], run_attempt=1)
+        job = dict(id=5, status="completed", conclusion="success", run_id=2, head_sha="head",
+                   runner_name="runner", run_attempt=1)
+        artifact = dict(id=77, name=preflight.runner_key("key-1", "runner"), expired=False, size_in_bytes=32,
+                        workflow_run=dict(id=2, head_sha="head", repository_id=1, head_repository_id=1))
+
+        def locate(receipt=b"77", early="true"):
+            responses = [dict(workflow_runs=[run]), dict(object=dict(sha="head")),
+                         dict(total_count=1, jobs=[job]), dict(total_count=1, artifacts=[artifact])]
+            with patch.dict(os.environ, GITHUB_REPOSITORY_ID="1", GITHUB_REPOSITORY="org/project", EARLY=early), \
+                    patch.object(preflight, "api", side_effect=responses), \
+                    patch.object(preflight, "name", return_value="key-1"), \
+                    patch.object(preflight.subprocess, "check_output",
+                                 return_value=b"2026-12-27T19:56:17.6195233Z Scurry uploaded artifact " + receipt + b"\r\n"):
+                return preflight.locate("head")
+
+        self.assertEqual(locate(), artifact)
+        with self.assertRaises(ValueError):
+            locate(b"777")
+        with self.assertRaises(ValueError):
+            locate(early="false")
+        for item, key, value in [(job, "conclusion", "failure"), (job, "status", "in_progress"),
+                                 (job, "run_attempt", 2), (job, "runner_name", "other"),
+                                 (job, "head_sha", "old"), (job, "run_id", 9), (artifact, "expired", True),
+                                 (run, "status", "completed"), (run, "conclusion", "cancelled")]:
+            with patch.dict(item, {key: value}), self.assertRaises(ValueError):
+                locate()
+        with patch.dict(run, status="completed", conclusion="success"):
+            self.assertEqual(locate(), artifact)
+
     def test_integrity_and_member_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

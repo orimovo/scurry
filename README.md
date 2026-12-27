@@ -13,14 +13,14 @@ permissions:
   contents: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.3
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.4
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.3` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.4` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
@@ -101,7 +101,7 @@ In the consumer, pin the exact source revision you want to run. Replace both pla
 ```yaml
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.3
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.4
     with:
       config-file: .scurry.yml
       share-key: linux-24.04-compiler-v3-<complete-input-digest>
@@ -127,7 +127,7 @@ Check out the exact PR head when saving. Cancel superseded runs by PR number.
 The reusable workflow selects the head automatically for saves.
 
 ```yaml
-- uses: orimovo/scurry@v0.3.0-beta.3
+- uses: orimovo/scurry@v0.3.0-beta.4
   with:
     role: producer
     config-file: scurry.yml
@@ -142,7 +142,7 @@ Validate the file format before installing it.
 
 ```yaml
 - id: bundle
-  uses: orimovo/scurry@v0.3.0-beta.3
+  uses: orimovo/scurry@v0.3.0-beta.4
   with:
     role: preflight
     preflight: save
@@ -159,11 +159,20 @@ only for files you have verified cannot affect the build.
 Use checkout depth 2 or greater for Mergify merge-queue pushes. The second
 parent must be the latest PR head. A manual dispatch on a non-main,
 non-default branch can benchmark its own PR head. Grant contents and
-Actions read access. Only a successful matching PR workflow in this repo,
+Actions read access. By default only a successful matching PR workflow in this repo,
 its current attempt and a digest-verified artifact qualify. Artifacts
 expire after two days. Each contains one regular file of at most 1 GiB.
 Trust all same-repo PR authors and their workflows. Never consume these
 outputs in privileged jobs, signing or releases.
+
+For early reuse set `preflight-early: true` on both save and restore. Use this
+only for independent builds on trusted GitHub-hosted runners. A successful
+job in a still-running PR workflow can supply its own artifact. Scurry checks
+the exact attempt and runner, then matches the upload ID in that job's log.
+The job must complete all validation before succeeding. Do not rely on
+another job to approve the artifact. A later failure elsewhere does not
+revoke an earlier transfer. Inaccessible receipts, failed workflows or more
+than 100 jobs or artifacts cause a local build. Keep all merge checks enabled.
 
 On a miss the producer continues with its usual cache and local build.
 Seed and require modes retain their original behavior. A hit skips only
@@ -188,7 +197,7 @@ jobs:
   cleanup:
     permissions:
       actions: read
-    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.3
+    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.4
     with:
       groups: 'ci.yml: tests'
       dry-run: true

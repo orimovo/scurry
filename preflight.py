@@ -60,12 +60,43 @@ def candidate(event, ref):
     raise ValueError("not a queue commit or branch benchmark")
 
 
+def runner_key(key, runner):
+    if not runner:
+        raise ValueError("missing runner identity")
+    digest = hashlib.sha256(json.dumps([key, runner]).encode()).hexdigest()
+    return f"scurry-preflight-{digest}-{key.rsplit('-', 1)[1]}"
+
+
+def successful_jobs(run, key):
+    # The runner name only narrows the search. The upload receipt in the
+    # successful job log binds the artifact ID while other jobs are running.
+    attempt = run["run_attempt"]
+    page = api(f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
+    if page["total_count"] != len(page["jobs"]):
+        raise ValueError("incomplete jobs list")
+    return {runner_key(key, j["runner_name"]): j for j in page["jobs"]
+            if j["run_id"] == run["id"] and j["run_attempt"] == attempt
+            and j["head_sha"] == run["head_sha"] and j["status"] == "completed"
+            and j["conclusion"] == "success" and j["runner_name"]}
+
+
+def check_receipt(job, artifact):
+    url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/jobs/{int(job['id'])}/logs"
+    log = subprocess.check_output(["gh", "api", "--hostname", "github.com", "--allow-escape-sequences", url],
+                                  timeout=10, stderr=subprocess.DEVNULL)
+    receipt = f"Scurry uploaded artifact {int(artifact['id'])}".encode()
+    if not re.search(rb"(?m)^\d{4}-\d{2}-\d{2}T[0-9:.]+Z " + receipt + rb"\r?$", log):
+        raise ValueError("missing producer receipt")
+
+
 def locate(head):
     repo = int(os.environ["GITHUB_REPOSITORY_ID"])
     runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=50")["workflow_runs"]
     run = next(r for r in runs if r["path"] == ".github/workflows/prebuild.yml")
     pr, = run["pull_requests"]
-    if not (run["status"] == "completed" and run["conclusion"] == "success"
+    early = os.environ.get("EARLY") == "true"
+    running = early and run["status"] == "in_progress" and run["conclusion"] is None
+    if not ((running or (run["status"] == "completed" and run["conclusion"] == "success"))
             and run["event"] == "pull_request" and run["head_sha"] == pr["head"]["sha"] == head
             and run["repository"]["id"] == run["head_repository"]["id"] == repo
             and pr["base"]["repo"]["id"] == pr["head"]["repo"]["id"] == repo
@@ -73,12 +104,22 @@ def locate(head):
             and api("git/ref/heads/" + quote(run["head_branch"], safe="/"))["object"]["sha"] == head):
         raise ValueError("untrusted or superseded PR build")
     key = name(run["run_attempt"])
-    item, = api(f"actions/runs/{run['id']}/artifacts?name={key}")["artifacts"]
+    if early:
+        jobs = successful_jobs(run, key)
+        page = api(f"actions/runs/{run['id']}/artifacts?per_page=100")
+        if page["total_count"] != len(page["artifacts"]):
+            raise ValueError("incomplete artifacts list")
+        item, = (a for a in page["artifacts"] if a["name"] in jobs)
+        key = item["name"]
+    else:
+        item, = api(f"actions/runs/{run['id']}/artifacts?name={key}")["artifacts"]
     origin = item["workflow_run"]
     if not (item["name"] == key and not item["expired"] and origin["id"] == run["id"]
             and origin["head_sha"] == head and origin["repository_id"] == origin["head_repository_id"] == repo
             and 0 < item["size_in_bytes"] <= LIMIT + 1048576):
         raise ValueError("wrong or expired artifact")
+    if running:
+        check_receipt(jobs[key], item)
     return item
 
 
@@ -128,6 +169,8 @@ def save(source):
     if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= LIMIT:
         raise ValueError("expected one regular file up to 1 GiB")
     key = name(os.environ["GITHUB_RUN_ATTEMPT"])
+    if os.environ.get("EARLY") == "true":
+        key = runner_key(key, os.environ["RUNNER_NAME"])
     directory = Path(os.environ["RUNNER_TEMP"]) / key
     directory.mkdir()
     shutil.copyfile(source, directory / "payload")

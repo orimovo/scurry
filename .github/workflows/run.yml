@@ -8,6 +8,9 @@ on:
       preflight:
         type: string
         default: 'off'
+      preflight-early:
+        type: boolean
+        default: false
       preflight-key:
         type: string
       preflight-exclude:
@@ -58,7 +61,7 @@ jobs:
           fetch-depth: 2
           ref: ${{ inputs.preflight == 'save' && github.event.pull_request.head.sha || github.sha }}
       - id: pool
-        uses: orimovo/scurry@v0.3.0-beta.3
+        uses: orimovo/scurry@v0.3.0-beta.4
         with:
           role: matrix
           config: ${{ inputs.config }}
@@ -75,7 +78,7 @@ jobs:
         name: ${{ fromJSON(needs.matrix.outputs.required) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.3.0-beta.3
+      - uses: orimovo/scurry@v0.3.0-beta.4
         with:
           role: required
           required-name: ${{ matrix.name }}
@@ -88,10 +91,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.3.0-beta.3
+      - uses: orimovo/scurry@v0.3.0-beta.4
         with:
           role: producer
           preflight: ${{ inputs.preflight }}
+          preflight-early: ${{ inputs.preflight-early }}
           preflight-key: ${{ inputs.preflight-key }}
           preflight-exclude: ${{ inputs.preflight-exclude }}
           reuse-from: ${{ inputs.reuse-from }}
@@ -116,7 +120,7 @@ jobs:
         index: ${{ fromJSON(needs.matrix.outputs.indices) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.3.0-beta.3
+      - uses: orimovo/scurry@v0.3.0-beta.4
         with:
           role: worker
           config: ${{ inputs.config }}
@@ -133,7 +137,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
-      - uses: orimovo/scurry@v0.3.0-beta.3
+      - uses: orimovo/scurry@v0.3.0-beta.4
         with:
           role: verify
           config: ${{ inputs.config }}
