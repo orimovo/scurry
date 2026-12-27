@@ -1,0 +1,59 @@
+name: Test Scurry
+on: [push, pull_request]
+permissions:
+  actions: read
+  contents: read
+env:
+  EXAMPLE: |
+    workers: 2
+    adapter: command
+    build: echo ready > "$SCURRY_ARCHIVE"
+    discover: echo '{"a":{}, "b":{}, "c":{}}' > "$SCURRY_INVENTORY"
+    execute: |
+      grep -q ready "$SCURRY_ARCHIVE"
+      python3 - <<'PY'
+      import os, json
+      tests = json.load(open(os.environ["SCURRY_PLAN"]))[int(os.environ["SCURRY_INDEX"])]
+      json.dump({key: 0.1 for key in tests}, open(os.environ["SCURRY_RESULT"], "w"))
+      PY
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest -v
+  producer:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./
+        with:
+          role: producer
+          config: ${{ env.EXAMPLE }}
+  workers:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        index: [0, 1]
+    steps:
+      - *checkout
+      - run: printf '%s' "$EXAMPLE" > scurry.yml
+      - uses: ./
+        with:
+          role: worker
+          config-file: scurry.yml
+          index: ${{ matrix.index }}
+          timeout: 120
+          interval: 5
+  verify:
+    needs: [producer, workers]
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./
+        with:
+          role: verify
+          config: ${{ env.EXAMPLE }}

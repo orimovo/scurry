@@ -1,0 +1,123 @@
+name: Scurry
+description: Start workers alongside a build, distribute tests and verify exact coverage
+inputs:
+  role:
+    description: producer, worker or verify
+    required: true
+  config:
+    description: Inline YAML or JSON
+  config-file:
+    description: Path to a YAML or JSON configuration
+  group:
+    description: Unique suite name within this run
+    default: tests
+  workers:
+    description: Override the configured number of workers
+  index:
+    description: Zero-based worker number
+    default: '0'
+  timeout:
+    description: Maximum seconds to wait for the producer
+    default: '600'
+  interval:
+    description: Seconds between artifact checks
+    default: '10'
+  cache-key:
+    description: Exact runnable cache key including source, target, toolchain and flags
+  cache-mode:
+    description: off, seed (cold build and save), require (warm only), or auto
+    default: 'off'
+outputs:
+  cache-hit:
+    description: Exact runnable cache hit
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: setup
+      shell: bash
+      env:
+        INLINE: ${{ inputs.config }}
+        FILE: ${{ inputs.config-file }}
+        ROLE: ${{ inputs.role }}
+        GROUP: ${{ inputs.group }}
+        WORKERS: ${{ inputs.workers }}
+        INDEX: ${{ inputs.index }}
+        INTERVAL: ${{ inputs.interval }}
+        TIMEOUT: ${{ inputs.timeout }}
+        CACHE_MODE: ${{ inputs.cache-mode }}
+        CACHE_KEY: ${{ inputs.cache-key }}
+      run: |
+        case "$CACHE_MODE" in
+          off) ;;
+          seed|auto|require) test -n "$CACHE_KEY" ;;
+          *) exit 1 ;;
+        esac
+        python3 "$GITHUB_ACTION_PATH/scurry.py" setup
+    - id: restore
+      if: inputs.role == 'producer' && (inputs.cache-mode == 'auto' || inputs.cache-mode == 'require')
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      with:
+        path: ${{ runner.temp }}/scurry/bundle/tests.tar.zst
+        key: scurry-v1-${{ inputs.cache-key }}
+        fail-on-cache-miss: ${{ inputs.cache-mode == 'require' }}
+    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        MODE: ${{ inputs.cache-mode }}
+      run: |
+        test "$MODE" != require
+        python3 "$GITHUB_ACTION_PATH/scurry.py" build
+    - if: inputs.role == 'producer'
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/scurry.py" plan
+    - if: inputs.role == 'producer'
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.setup.outputs.name }}
+        path: ${{ runner.temp }}/scurry/bundle
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true' && (inputs.cache-mode == 'seed' || inputs.cache-mode == 'auto')
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      with:
+        path: ${{ runner.temp }}/scurry/bundle/tests.tar.zst
+        key: scurry-v1-${{ inputs.cache-key }}
+    - if: inputs.role == 'worker'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        INTERVAL: ${{ inputs.interval }}
+        TIMEOUT: ${{ inputs.timeout }}
+      run: python3 "$GITHUB_ACTION_PATH/scurry.py" wait
+    - if: inputs.role != 'producer'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ${{ steps.setup.outputs.name }}
+        path: ${{ runner.temp }}/scurry/bundle
+    - if: inputs.role == 'worker'
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/scurry.py" run
+    - if: inputs.role == 'worker'
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.setup.outputs.name }}-result-${{ steps.setup.outputs.index }}
+        path: ${{ runner.temp }}/scurry/${{ steps.setup.outputs.index }}.json
+        retention-days: 1
+        if-no-files-found: error
+    - if: inputs.role == 'verify'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: ${{ steps.setup.outputs.name }}-result-*
+        path: ${{ runner.temp }}/scurry/results
+        merge-multiple: true
+    - if: inputs.role == 'verify'
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/scurry.py" verify
+    - if: inputs.role == 'verify'
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.setup.outputs.name }}-timings
+        path: ${{ runner.temp }}/scurry/timings.json
+        retention-days: 7

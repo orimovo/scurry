@@ -1,0 +1,148 @@
+"""Shared configuration and run-scoped handoff for the Scurry action."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+import schedule
+
+
+def config(inline, filename):
+    if bool(inline.strip()) == bool(filename):
+        raise ValueError("provide either config or config-file")
+    source = Path(filename).read_text() if filename else inline
+    try:
+        data = json.loads(source, object_pairs_hook=schedule.unique_object)
+    except json.JSONDecodeError:
+        # Psych is part of Ruby on standard GitHub Ubuntu runners.
+        loader = """
+require 'yaml'
+require 'json'
+src = STDIN.read
+root = YAML.parse(src).root
+abort 'expected a mapping' unless root.is_a?(Psych::Nodes::Mapping)
+keys = root.children.each_slice(2).map { |key, _| key.value }
+abort 'duplicate configuration key' unless keys.uniq == keys
+puts JSON.generate(YAML.safe_load(src))
+"""
+        data = json.loads(subprocess.check_output(["ruby", "-e", loader], input=source, text=True))
+    allowed = {"build", "prepare", "strategy", "history", "workers", "adapter", "execute", "discover"}
+    if not isinstance(data, dict) or data.keys() - allowed:
+        raise ValueError(f"expected a mapping with keys from {sorted(allowed)}")
+    for key, value in data.items():
+        if key == "workers":
+            if type(value) is not int or not 1 <= value <= 256:
+                raise ValueError("workers must be an integer between 1 and 256")
+        elif not isinstance(value, str) or not value.strip():
+            raise ValueError(f"invalid {key}")
+    if data.get("strategy", "duration") not in ("duration", "count"):
+        raise ValueError("unknown strategy")
+    if data.get("adapter", "nextest") not in ("nextest", "command"):
+        raise ValueError("unknown adapter")
+    if data.get("adapter") == "command" and not {"discover", "execute"} <= data.keys():
+        raise ValueError("command adapter requires discover and execute")
+    return data
+
+
+def wait(name, timeout, interval):
+    endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts"
+    deadline = time.monotonic() + timeout
+    errors = 0
+    while time.monotonic() < deadline:
+        response = subprocess.run(["gh", "api", endpoint + "?name=" + name],
+                                  capture_output=True, text=True, timeout=30)
+        if response.returncode:
+            errors += 1
+            if errors >= 3:
+                raise RuntimeError("Artifact lookup failed: " + response.stderr[:300])
+        else:
+            errors = 0
+            for artifact in json.loads(response.stdout)["artifacts"]:
+                if artifact["name"] == name and not artifact["expired"]:
+                    return
+        time.sleep(min(interval, max(0, deadline - time.monotonic())))
+    raise TimeoutError(f"Producer did not publish {name} before deadline")
+
+
+def shell(script):
+    subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("operation", choices=["setup", "build", "plan", "wait", "run", "verify"])
+    op = parser.parse_args().operation
+    root = Path(os.environ["RUNNER_TEMP"]) / "scurry"
+    root.mkdir(exist_ok=True)
+    bundle = root / "bundle"
+    bundle.mkdir(exist_ok=True)
+    archive = bundle / "tests.tar.zst"
+    inventory = bundle / "inventory.json"
+    plan = bundle / "plan.json"
+    if op == "wait":
+        print("Worker ready", time.time(), flush=True)
+        wait((root / "name").read_text(), int(os.environ["TIMEOUT"]), int(os.environ["INTERVAL"]))
+        print("Bundle available", time.time())
+        return
+    if op == "setup":
+        cfg = config(os.environ["INLINE"], os.environ["FILE"])
+        group = os.environ["GROUP"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", group):
+            raise ValueError("invalid group")
+        name = f"scurry-{group}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+        (root / "name").write_text(name)
+        role = os.environ["ROLE"]
+        workers = int(os.environ["WORKERS"] or cfg.get("workers", 1))
+        index = int(os.environ["INDEX"])
+        if role not in ("producer", "worker", "verify") or not 0 <= index < workers <= 256:
+            raise ValueError("invalid role, worker count or index")
+        if int(os.environ["INTERVAL"]) < 2 or not 1 <= int(os.environ["TIMEOUT"]) <= 3600:
+            raise ValueError("invalid poll interval or timeout")
+        cfg.update(workers=workers, index=index)
+        (root / "config.json").write_text(json.dumps(cfg))
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"name={name}\nindex={index}", file=output)
+        if role != "verify" and "prepare" in cfg:
+            shell(cfg["prepare"])
+        return
+    cfg = schedule.read(root / "config.json")
+    index = cfg["index"]
+    result = root / f"{index}.json"
+    os.environ.update(SCURRY_ARCHIVE=str(archive), SCURRY_INVENTORY=str(inventory),
+                      SCURRY_PLAN=str(plan), SCURRY_INDEX=str(index), SCURRY_RESULT=str(result))
+    adapter = ["python3", str(Path(__file__).with_name("nextest.py"))]
+    if op == "build":
+        shell(cfg["build"])
+    elif op == "plan":
+        if cfg.get("adapter") == "command":
+            shell(cfg["discover"])
+        else:
+            subprocess.run([*adapter, "discover", archive, inventory], check=True)
+        settings = {k: cfg[k] for k in ("strategy", "history") if k in cfg}
+        if "history" in settings:
+            settings["history"] = str(Path(settings["history"]).resolve())
+        options = root / "schedule.json"
+        options.write_text(json.dumps(settings))
+        tests = schedule.read(inventory)
+        shards = schedule.plan(options, tests, cfg["workers"])
+        plan.write_text(json.dumps(shards))
+        print(f"Planned {len(tests)} tests across {len(shards)} workers")
+    elif op == "run":
+        if cfg.get("adapter") == "command":
+            shell(cfg["execute"])
+        else:
+            subprocess.run([*adapter, "run", archive, plan, str(index), result], check=True)
+    else:
+        times = schedule.verify(schedule.read(inventory), schedule.read(plan), root / "results")
+        (root / "timings.json").write_text(json.dumps(times, sort_keys=True))
+        message = f"Verified {len(times)} successful tests in {len(schedule.read(plan))} shards"
+        print(message)
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+            print(message, file=out)
+
+
+if __name__ == "__main__":
+    main()
