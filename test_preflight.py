@@ -59,8 +59,15 @@ class Hosts(unittest.TestCase):
                         workflow_run=dict(id=2, head_sha="head", repository_id=1, head_repository_id=1))
 
         def locate(receipt=b"77", early="true"):
-            responses = [dict(workflow_runs=[run]), dict(object=dict(sha="head")),
-                         dict(total_count=1, jobs=[job]), dict(total_count=1, artifacts=[artifact])]
+            def responses(path):
+                if path.startswith("actions/runs?"):
+                    return dict(workflow_runs=[run])
+                if path.startswith("git/ref/"):
+                    return dict(object=dict(sha="head"))
+                if path == "actions/runs/2/attempts/1/jobs?per_page=100":
+                    return dict(total_count=1, jobs=[job])
+                self.assertEqual(path, "actions/runs/2/artifacts?per_page=100")
+                return dict(total_count=1, artifacts=[artifact])
             with patch.dict(os.environ, GITHUB_REPOSITORY_ID="1", GITHUB_REPOSITORY="org/project", EARLY=early), \
                     patch.object(preflight, "api", side_effect=responses), \
                     patch.object(preflight, "name", return_value="key-1"), \

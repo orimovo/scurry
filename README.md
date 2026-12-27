@@ -51,6 +51,34 @@ The packaged workflow handles these steps automatically. For a static matrix, fo
 
 For other languages set `adapter: command`. Build writes a payload to `$SCURRY_ARCHIVE`. The discover command writes a JSON object keyed by unique active test ID to `$SCURRY_INVENTORY`. Execute reads the array at `$SCURRY_PLAN` indexed by `$SCURRY_INDEX`, runs those tests, exits nonzero on failure and writes a JSON map of successful IDs to seconds to `$SCURRY_RESULT`. See the smoke workflow.
 
+## Start a worker before its inputs arrive
+
+Give the job `actions: read` and `contents: read`. Start it alongside its
+producers and prepare tools first. Wait immediately before downloading.
+Keep the producer and every worker in the final required gate. A file
+arriving does not mean the producer has finished all its checks.
+
+```yaml
+- uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+  with:
+    names: |
+      cli-${{ github.run_attempt }}
+      fixtures-${{ github.run_attempt }}
+    timeout: 300
+    interval: 6
+- uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+  with:
+    name: cli-${{ github.run_attempt }}
+    path: bin
+```
+
+Waits cover exact, unexpired names in the current run. Use attempt-specific
+names for a full rerun. If partial reruns need immutable same-run inputs
+with stable names, set `producers` to their job display names, one per line.
+On retries the latest matching jobs must succeed first. Multiple live artifacts with the same requested name fail closed. Polling slows during long builds. Keep publication
+jobs downstream of every validation gate. A timeout fails the step unless
+the caller explicitly provides a fallback.
+
 ## Caching
 
 The producer accepts `cache-mode` and `cache-key`. Default off. Seed builds cold and saves, require demands an exact hit, auto restores or builds. Use a unique key for all build inputs including the candidate tree, compiler, OS, target, feature set, paths and catalogue. Set tools-key and tools-path for a separate layer restored before prepare. The producer saves those paths after prepare. Include the tool versions and dependency lock digest in the key. Make prepare check the restored tools and install missing ones. Keep secrets and executable code from untrusted sources out of caches. Never trust a cache from an untrusted producer. Test results are always recomputed.

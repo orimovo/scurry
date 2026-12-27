@@ -1,0 +1,26 @@
+name: Wait for workflow artifacts
+description: Start the worker early and wait for exact artifact names in this workflow run.
+inputs:
+  names:
+    description: One exact artifact name per line
+    required: true
+  producers:
+    description: On retries require these latest producer job display names to have succeeded, one per line
+    default: ''
+  timeout:
+    description: Maximum wait in seconds
+    default: '300'
+  interval:
+    description: Poll interval in seconds
+    default: '6'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAMES: ${{ inputs.names }}
+        PRODUCERS: ${{ inputs.producers }}
+        TIMEOUT: ${{ inputs.timeout }}
+        INTERVAL: ${{ inputs.interval }}
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I "$GITHUB_ACTION_PATH/../wait_artifacts.py"
