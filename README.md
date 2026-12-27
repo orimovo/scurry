@@ -4,7 +4,7 @@ A GitHub Action that starts test workers while a producer builds, balances work 
 
 ## Use the packaged workflow
 
-Add this to your project's GitHub Actions workflow and commit a config like the one below. For a fixed version, replace main with a reviewed commit SHA.
+Add this to your project's GitHub Actions workflow and commit a config like the one below. The example pins the workflow to a tested revision.
 
 ```yaml
 on: [push, pull_request]
@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@main
+    uses: orimovo/scurry/.github/workflows/run.yml@e4202972c62edc17f22ee60cdc49f6053f7a874f
     with:
       config-file: scurry.yml
 ```
@@ -24,7 +24,14 @@ See [the runnable example](.github/workflows/test.yml) for a two-worker smoke te
 
 ## Configure once
 
-Pass the same YAML or JSON to each role using `config: |` or commit it as `scurry.yml` and set `config-file: scurry.yml`. Paths are relative to the checkout. The Rust adapter expects cargo-nextest installed, and a default profile JUnit path of `junit.xml` in .config/nextest.toml.
+Pass the same YAML or JSON to each role using `config: |` or commit it as `scurry.yml` and set `config-file: scurry.yml`. Paths are relative to the checkout. The [Rust example](examples/nextest.yml) installs cargo-nextest by digest on standard x86-64 Ubuntu runners. Copy it to `scurry.yml` and enable JUnit in `.config/nextest.toml`:
+
+```toml
+[profile.default.junit]
+path = "junit.xml"
+```
+
+If nextest is already installed, this shorter config works too.
 
 ```yaml
 workers: 4
@@ -33,6 +40,10 @@ strategy: duration
 prepare: cargo nextest --version
 build: cargo nextest archive --locked --archive-file "$SCURRY_ARCHIVE"
 ```
+
+## Using the composite action directly
+
+The packaged workflow handles these steps automatically. For a static matrix, follow the [tested KScript example](benchmarks/kscript.md).
 
 1. Start one job with `role: producer`. It prepares, builds, lists active tests, creates a plan and uploads an immutable bundle. This job also acts as the broker.
 2. Start a sibling matrix with `role: worker` and `index: ${{ matrix.index }}` for indices 0 through 3. No dependency on the producer. Workers prepare, wait for the run's bundle and execute their exact selections. Allow enough concurrent jobs for the producer. Polling defaults to 10 seconds for up to 600 seconds and consumes GitHub API quota.

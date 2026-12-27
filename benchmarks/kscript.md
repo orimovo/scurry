@@ -1,0 +1,29 @@
+# KScript Linux host benchmark
+
+[GitHub run 52138849019](https://github.com/orimovo/kscript-lang/actions/runs/52138849019) used the same [candidate](https://github.com/orimovo/kscript-lang/tree/bf6369330d35249a17aa1f53da7b75ba5d9c5f20) and [Scurry action](https://github.com/orimovo/scurry/tree/4e22e41840e219739df02840a30f751086a9ecf0) for all four measurements. Each measurement used one producer, a fixed pool of native Ubuntu 24.04 x86-64 workers and one final verifier. Rust 1.95.0 and nextest 0.9.154 ran the host suite.
+
+| Workers | Runnable cache | Producer | Last worker ready | First tests | Last tests complete | Verified wall time | Runner minutes |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 4 | Cold | 159s | 19.5s | 156.6s | 321.3s | [5m 36s](https://github.com/orimovo/kscript-lang/actions/runs/52138849019/job/161224903903) | 22.87 |
+| 8 | Cold | 158s | 23.1s | 154.7s | 251.0s | [4m 33s](https://github.com/orimovo/kscript-lang/actions/runs/52138849019/job/161224455236) | 33.97 |
+| 4 | Warm | 20s | 22.2s | 20.7s | 189.8s | [3m 24s](https://github.com/orimovo/kscript-lang/actions/runs/52138849019/job/161226268227) | 12.05 |
+| 8 | Warm | 24s | 26.8s | 24.5s | 115.7s | [2m 18s](https://github.com/orimovo/kscript-lang/actions/runs/52138849019/job/161225361207) | 13.80 |
+
+All four timing artifacts contained the same 3,022 successful test IDs. The fastest run saved 135 seconds compared with its cold counterpart. Both warm producers logged exact cache hits. The [regular branch workflow](https://github.com/orimovo/kscript-lang/actions/runs/52138848898) ran alongside this trial for 8m 41s and included additional checks such as lint, default features and offline catalogue tests. Its duration measures a broader workload.
+
+Each row is one observation. The worker pools ran concurrently with each other and with other repository activity. Elapsed time starts when the first job in that group starts. It ends at verifier completion and excludes initial queue delay. Producer duration measures that job alone. Readiness, first test start and last test completion use the worker logs relative to the group's start. Runner minutes sum all job durations, including warmup and waiting.
+
+## Method
+
+- The two cold producers independently compile the same selection, each without a Scurry archive restore. Both upload their runnable archive and seed separate caches. Their workers check prerequisites and prepare the catalogue while Cargo compiles.
+- Each warm group requires its corresponding exact GitHub cache hit. The producer re-lists tests and rebuilds the plan. All workers execute their assignments again. The tool installer and catalogue step run in all variants.
+- The scheduler uses [historical nextest durations](https://github.com/orimovo/kscript-lang/blob/bf6369330d35249a17aa1f53da7b75ba5d9c5f20/.scurry/timings.json) from a previous run, longest first. Every worker uses nextest's default profile and JUnit output. Scurry rejects missing, duplicate, unexpected, failed or skipped results among the assigned active cases.
+- The [benchmark workflow](https://github.com/orimovo/kscript-lang/blob/bf6369330d35249a17aa1f53da7b75ba5d9c5f20/.github/workflows/scurry-suite.yml) uses the composite action with a static matrix. The packaged workflow adds a matrix planning job. The separate tools cache and failure notifications were added after the benchmark pin.
+
+## Reproduction
+
+Re-run all jobs of the linked workflow together while GitHub allows reruns. The cache key includes the attempt number, so each rerun seeds fresh archives. To reproduce independently, copy the two scurry workflow files and the .scurry directory from the candidate into an isolated branch of the same source revision. Adapt the push filter to that branch. Keep the toolchain, action pins, history and worker counts fixed.
+
+Compare the four timing artifacts by exact test ID set. Check each producer log for compilation or an exact restore. Use job start and end timestamps from the Actions API to recompute durations.
+
+Do not extrapolate these numbers to full CI or to other repositories. The earlier four-partition control used a different revision. Establish repeatability with matched controls before replacing any required check.

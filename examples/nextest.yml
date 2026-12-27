@@ -1,0 +1,14 @@
+# Ubuntu x86-64 with a Rust toolchain, Cargo.lock and a default nextest JUnit profile.
+workers: 4
+strategy: duration
+# history: timings.json
+prepare: |
+  version=0.9.154
+  file="cargo-nextest-$version-x86_64-unknown-linux-gnu.tar.gz"
+  url="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/$file"
+  curl --fail --silent --show-error --location --retry 3 "$url" -o "$RUNNER_TEMP/$file"
+  echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/$file" | sha256sum -c -
+  mkdir -p "$HOME/.cargo/bin"
+  tar -xzf "$RUNNER_TEMP/$file" -C "$HOME/.cargo/bin" cargo-nextest
+  cargo nextest --version
+build: cargo nextest archive --locked --archive-file "$SCURRY_ARCHIVE"
