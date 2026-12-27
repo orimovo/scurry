@@ -1,0 +1,51 @@
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import wait_artifacts as w
+
+
+ENV = dict(GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="11", GITHUB_RUN_ATTEMPT="1",
+           NAMES="cli\n  libs\n", TIMEOUT="90", INTERVAL="5")
+CLI = dict(name="cli", expired=False, workflow_run={"id": 11})
+LIB = dict(CLI, name="libs")
+READY = [dict(artifacts=[CLI]), dict(artifacts=[LIB])]
+
+
+class Worker(unittest.TestCase):
+    @patch.object(w.time, "sleep")
+    def test_only_live_exact_names_in_run_across_pages(self, sleep):
+        for wrong in [dict(LIB, expired=True), dict(LIB, name="libs-1"), dict(LIB, workflow_run={"id": 12})]:
+            with patch.object(w, "pages", side_effect=[[dict(artifacts=[CLI, wrong])], READY]) as read:
+                w.wait(dict(ENV, PRODUCERS="build"))
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual(read.call_args.args[0], "repos/o/r/actions/runs/11/artifacts?per_page=100")
+
+    @patch.object(w.time, "sleep")
+    def test_retry_waits_for_latest_producer_before_transfer(self, sleep):
+        job = dict(name="build / release", run_id=11, status="completed", conclusion="success")
+        env = dict(ENV, GITHUB_RUN_ATTEMPT="2", PRODUCERS="release")
+        with patch.object(w, "pages", side_effect=[[dict(jobs=[dict(job, status="queued")])],
+                                                  [dict(jobs=[job])], READY]) as read:
+            w.wait(env)
+            self.assertIn("filter=latest", read.call_args_list[0].args[0])
+            self.assertEqual(read.call_count, 3)
+        for reason in ("failure", "cancelled", "skipped"):
+            with self.assertRaises(RuntimeError):
+                w.finished([dict(job, conclusion=reason)], {"release"})
+        with self.assertRaises(ValueError):
+            w.finished([job, job], {"release"})
+
+    @patch.object(w.time, "sleep")
+    def test_deadline_and_api_failures(self, sleep):
+        error = subprocess.TimeoutExpired("gh", 25)
+        with patch.object(w, "pages", side_effect=[error, READY]):
+            w.wait(ENV)
+        with patch.object(w, "pages", side_effect=error) as read, self.assertRaises(subprocess.TimeoutExpired):
+            w.wait(ENV)
+        self.assertEqual(read.call_count, 3)
+        with patch.object(w.time, "monotonic", side_effect=[1, 92]), self.assertRaises(TimeoutError):
+            w.wait(ENV)
+        for bad in (dict(NAMES=" "), dict(NAMES="x\nx"), dict(TIMEOUT="0"), dict(INTERVAL="-1")):
+            with self.assertRaises(ValueError):
+                w.wait(dict(ENV, **bad))

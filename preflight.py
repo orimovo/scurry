@@ -1,4 +1,5 @@
 """Move one opaque build product from a same-repository PR to read-only CI."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -113,8 +114,11 @@ def locate(head):
         raise ValueError("untrusted or superseded PR build")
     key = name(run["run_attempt"])
     if early:
-        jobs = successful_jobs(run, key)
-        page = api(f"actions/runs/{run['id']}/artifacts?per_page=100")
+        # Neither read depends on the other. Require both before downloading.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            producers = pool.submit(successful_jobs, run, key)
+            page = api(f"actions/runs/{run['id']}/artifacts?per_page=100")
+            jobs = producers.result()
         if page["total_count"] != len(page["artifacts"]):
             raise ValueError("incomplete artifacts list")
         item, = (a for a in page["artifacts"] if a["name"] in jobs)

@@ -28,6 +28,11 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest -v
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: smoke-${{ github.run_attempt }}
+          path: README.md
+          retention-days: 1
   producer:
     runs-on: ubuntu-24.04
     steps:
@@ -74,3 +79,7 @@ jobs:
           preflight-key: smoke
       - shell: bash
         run: test "${{ steps.restore.outputs.preflight-hit }}" = false && test ! -e target/tests.tar.zst
+      - uses: ./wait-artifacts
+        with:
+          names: smoke-${{ github.run_attempt }}
+          timeout: 90
