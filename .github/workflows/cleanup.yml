@@ -1,0 +1,31 @@
+name: Scurry cleanup
+on:
+  workflow_call:
+    inputs:
+      groups:
+        type: string
+      artifacts:
+        type: string
+      preflight-workflow:
+        type: string
+      closed-workflow:
+        type: string
+      dry-run:
+        type: boolean
+        default: true
+jobs:
+  cleanup:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: orimovo/scurry/cleanup@v0.3.0-beta.3
+        with:
+          groups: ${{ inputs.groups }}
+          artifacts: ${{ inputs.artifacts }}
+          preflight-workflow: ${{ inputs.preflight-workflow }}
+          closed-workflow: ${{ inputs.closed-workflow }}
+          dry-run: ${{ inputs.dry-run }}

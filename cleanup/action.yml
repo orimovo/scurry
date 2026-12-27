@@ -1,0 +1,26 @@
+name: Scurry cleanup
+description: Remove eligible transfers after a workflow completes
+inputs:
+  groups:
+    description: Scurry group names by workflow filename
+  artifacts:
+    description: Additional temporary files by workflow filename
+  preflight-workflow:
+    description: PR workflow filename for retiring obsolete Preflight artifacts
+  closed-workflow:
+    description: PR closure workflow filename
+  dry-run:
+    description: Only preview eligible artifacts
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GROUPS_CONFIG: ${{ inputs.groups }}
+        ARTIFACTS_CONFIG: ${{ inputs.artifacts }}
+        PREFLIGHT_FILE: ${{ inputs.preflight-workflow }}
+        CLOSED_FILE: ${{ inputs.closed-workflow }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I "$GITHUB_ACTION_PATH/remove.py"

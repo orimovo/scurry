@@ -13,14 +13,14 @@ permissions:
   contents: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.2
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.3
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.2` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.3` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
@@ -101,7 +101,7 @@ In the consumer, pin the exact source revision you want to run. Replace both pla
 ```yaml
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.2
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.3
     with:
       config-file: .scurry.yml
       share-key: linux-24.04-compiler-v3-<complete-input-digest>
@@ -127,7 +127,7 @@ Check out the exact PR head when saving. Cancel superseded runs by PR number.
 The reusable workflow selects the head automatically for saves.
 
 ```yaml
-- uses: orimovo/scurry@v0.3.0-beta.2
+- uses: orimovo/scurry@v0.3.0-beta.3
   with:
     role: producer
     config-file: scurry.yml
@@ -142,7 +142,7 @@ Validate the file format before installing it.
 
 ```yaml
 - id: bundle
-  uses: orimovo/scurry@v0.3.0-beta.2
+  uses: orimovo/scurry@v0.3.0-beta.3
   with:
     role: preflight
     preflight: save
@@ -169,3 +169,50 @@ On a miss the producer continues with its usual cache and local build.
 Seed and require modes retain their original behavior. A hit skips only
 the build. Discovery, scheduling, test execution and coverage checks run
 again. Count PR jobs as well as queue jobs when comparing runner time.
+
+## Optional cleanup after CI
+
+Add this file as `.github/workflows/cleanup.yml` on your default branch.
+Replace `CI` with your workflow's display name, `ci.yml` with its filename
+and `tests` with your Scurry group. The preview lists the selected artifact
+IDs and byte count in the log and reports totals in the job summary.
+
+```yaml
+name: Clean up Scurry
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions: {}
+jobs:
+  cleanup:
+    permissions:
+      actions: read
+    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.3
+    with:
+      groups: 'ci.yml: tests'
+      dry-run: true
+```
+
+To enable deletion, set `dry-run: false` and change the job permission to
+`actions: write`. Grant it only to cleanup. Scurry reads GitHub metadata
+without checking out the caller, executing PR code or downloading artifacts.
+It waits for all jobs in a workflow to finish so consumers can share files.
+Only successful same-repository push, PR, merge group and manual runs
+qualify for transfer cleanup. Failed runs retain files for retries until
+expiry. After successful cleanup, rerun all jobs together.
+
+- `groups` selects each group's bundle and worker results. Use space-separated
+  names and one line per workflow, e.g. `ci.yml: linux-host macos-host`.
+- `artifacts` uses the same format for additional temporary names, e.g.
+  `ci.yml: compiler-{n} tool-{sha}`. Names match exactly. The only
+  placeholders are decimal digits (`{n}`) and 40 lowercase hex digits
+  (`{sha}`). Only list disposable files. Timing summaries ending in
+  `-timings` and Preflight builds are excluded from these rules.
+- For Preflight, add its display name to `workflows`, set
+  `preflight-workflow: prebuild.yml` and grant `pull-requests: read`.
+  To clean up on closure too, include the display name of your existing
+  `pull_request` closed-event workflow and set `closed-workflow` to its
+  filename. Scurry keeps successful builds for open PR heads and retires
+  superseded, failed or closed PR builds on that branch. Normal artifact
+  expiry is the fallback. This job never clears Actions caches.
