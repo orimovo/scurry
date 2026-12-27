@@ -6,7 +6,10 @@ import math
 from pathlib import Path
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
+
+from schedule import read_times
 
 
 def inventory(listing):
@@ -46,6 +49,25 @@ def filters(selected, tests):
             pattern = "|".join(names[i:i + 64])
             args.extend(["-E", f"binary_id(={binary}) & test(/^(?:{pattern})$/)"])
     return args
+
+
+def priorities(selected, tests, seconds):
+    """Map predicted runtimes onto nextest's 100 positive priority levels."""
+    longest = max(seconds.get(key, 0) for key in selected)
+    levels = defaultdict(list)
+    for key in selected:
+        duration = seconds.get(key, 0)
+        if duration:
+            levels[math.ceil(100 * (duration / longest))].append(key)
+
+    # Reuse the exact selection predicates. Literal TOML strings preserve Rust
+    # regex escapes, including escaped single quotes in unusual test names.
+    lines = []
+    for level, keys in levels.items():
+        for expression in filters(keys, tests)[1::2]:
+            lines.extend(["[[profile.default.overrides]]", f"filter = '{expression}'",
+                          f"priority = {level}", ""])
+    return "\n".join(lines)
 
 
 def timings(report, selected):
@@ -90,8 +112,16 @@ def main():
         tests = json.loads(args.plan.with_name("inventory.json").read_text())
         report = Path("target/nextest/default/junit.xml")
         report.unlink(missing_ok=True)
-        subprocess.run([*base, "run", *archive, "--extract-to", ".", "--extract-overwrite",
-                        "--no-fail-fast", *filters(selected, tests)], check=True)
+        command = [*base, "run", *archive, "--extract-to", ".", "--extract-overwrite",
+                   "--no-fail-fast", *filters(selected, tests)]
+        history = args.plan.with_name("priority.json")
+        with TemporaryDirectory() as temp:
+            if history.is_file():
+                config = Path(temp).resolve() / "priority.toml"
+                config.write_text(priorities(selected, tests, read_times(history)), encoding="utf-8")
+                # Tool config is a lower-priority layer than the project's own config.
+                command.extend(["--tool-config-file", f"scurry:{config}"])
+            subprocess.run(command, check=True)
         data = timings(report, selected)
     args.output.write_text(json.dumps(data, sort_keys=True) + "\n")
     print(f"{args.command}: {len(data)} tests")

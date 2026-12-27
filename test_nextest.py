@@ -1,7 +1,7 @@
 import io
 import unittest
 
-from nextest import filters, inventory, timings
+from nextest import filters, inventory, priorities, timings
 
 
 class NextestTests(unittest.TestCase):
@@ -28,6 +28,23 @@ class NextestTests(unittest.TestCase):
         self.assertEqual(args[-1], r"binary_id(=app::bin/app) & test(/^(?:a\x{7c}b)$/)")
         with self.assertRaises(ValueError):
             filters(["app::it::test1"] * 2, tests)
+
+    def test_priorities_are_bounded_and_use_exact_filters(self):
+        tests = {f"app::it::{name}": {"binary": "app::it", "name": name}
+                 for name in ("long", "short'|x", "unknown", "zero")}
+        seconds = {"app::it::long": 25, "app::it::short'|x": 0.125,
+                   "app::it::zero": 0, "other::shard": 999}
+        config = priorities(list(tests), tests, seconds)
+        self.assertEqual(config.splitlines(), [
+            "[[profile.default.overrides]]",
+            "filter = 'binary_id(=app::it) & test(/^(?:long)$/)'",
+            "priority = 100",
+            "",
+            "[[profile.default.overrides]]",
+            r"filter = 'binary_id(=app::it) & test(/^(?:short\x{27}\x{7c}x)$/)'",
+            "priority = 1",
+        ])
+        self.assertEqual(priorities(list(tests), tests, {}), "")
 
     def test_timings_match_exactly_once(self):
         case = '<testcase classname="app::it" name="net::fetch" time="0.25"/>'

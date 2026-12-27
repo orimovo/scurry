@@ -33,8 +33,20 @@ def read_times(path):
 
 def plan(config_path, inventory, workers):
     config = read(config_path)
-    if not isinstance(config, dict) or config.keys() - {"strategy", "history"}:
-        raise ValueError("expected a config object with strategy and optional history")
+    if not isinstance(config, dict) or config.keys() - {"strategy", "history", "slots", "exclusive"}:
+        raise ValueError("expected a config object with only strategy, history, slots and exclusive")
+    slots = config.get("slots", 1)
+    if type(slots) is not int or slots < 1:
+        raise ValueError("slots must be a positive integer")
+    ids = config.get("exclusive", [])
+    if not isinstance(ids, list) or not all(isinstance(key, str) for key in ids):
+        raise ValueError("exclusive must be an array of test IDs")
+    exclusive = set(ids)
+    if len(exclusive) != len(ids):
+        raise ValueError("duplicate exclusive test ID")
+    unknown = exclusive - inventory.keys()
+    if unknown:
+        raise ValueError(f"unknown exclusive test IDs: {sorted(unknown)}")
     if not 1 <= workers <= len(inventory):
         raise ValueError("worker count must be between one and the number of tests")
     strategy = config.get("strategy", "duration")
@@ -48,7 +60,10 @@ def plan(config_path, inventory, workers):
         history = read_times(config_path.parent / config["history"])
     known = [history[key] for key in inventory if key in history and history[key] > 0]
     fallback = median_low(known) if known else 1
-    costs = {key: history.get(key, fallback) for key in inventory}
+    # Balance slot-seconds. Dividing the total by slots gives the estimated
+    # parallel time plus the full duration of each worker-exclusive test.
+    costs = {key: history.get(key, fallback) * (slots if key in exclusive else 1)
+             for key in inventory}
 
     # Count breaks ties on zero-duration samples, then index makes plans stable.
     queue = [(0, 0, i) for i in range(workers)]

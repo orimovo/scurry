@@ -29,11 +29,21 @@ abort 'duplicate configuration key' unless keys.uniq == keys
 puts JSON.generate(YAML.safe_load(src))
 """
         data = json.loads(subprocess.check_output(["ruby", "-e", loader], input=source, text=True))
-    allowed = {"build", "prepare", "strategy", "history", "workers", "adapter", "execute", "discover"}
+    allowed = {"build", "prepare", "strategy", "history", "workers", "adapter", "execute", "discover",
+               "exclusive", "slots", "prioritize"}
     if not isinstance(data, dict) or data.keys() - allowed:
         raise ValueError(f"expected a mapping with keys from {sorted(allowed)}")
     for key, value in data.items():
-        if key == "workers":
+        if key == "exclusive":
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise ValueError("exclusive requires a list of test IDs")
+        elif key == "prioritize":
+            if type(value) is not bool:
+                raise ValueError("prioritize must be boolean")
+        elif key == "slots":
+            if type(value) is not int or value < 1:
+                raise ValueError("slots must be a positive integer")
+        elif key == "workers":
             if type(value) is not int or not 1 <= value <= 256:
                 raise ValueError("workers must be an integer between 1 and 256")
         elif not isinstance(value, str) or not value.strip():
@@ -131,7 +141,7 @@ def main():
             shell(cfg["discover"])
         else:
             subprocess.run([*adapter, "discover", archive, inventory], check=True)
-        settings = {k: cfg[k] for k in ("strategy", "history") if k in cfg}
+        settings = {k: cfg[k] for k in ("strategy", "history", "slots", "exclusive") if k in cfg}
         if "history" in settings:
             settings["history"] = str(Path(settings["history"]).resolve())
         options = root / "schedule.json"
@@ -141,7 +151,11 @@ def main():
             raise ValueError("expected a nonempty inventory object")
         shards = schedule.plan(options, tests, cfg["workers"])
         if "history" in settings:
-            matches = tests.keys() & schedule.read_times(Path(settings["history"])).keys()
+            history = schedule.read_times(Path(settings["history"]))
+            matches = tests.keys() & history.keys()
+            if cfg.get("prioritize", True) and cfg.get("strategy", "duration") == "duration":
+                durations = {key: history[key] for key in sorted(matches)}
+                (bundle / "priority.json").write_text(json.dumps(durations))
             print(f"Matched historical durations for {len(matches)}/{len(tests)} tests")
         plan.write_text(json.dumps(shards))
         print(f"Planned {len(tests)} tests across {len(shards)} workers")

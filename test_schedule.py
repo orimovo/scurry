@@ -43,6 +43,23 @@ class SchedulerTests(unittest.TestCase):
         (self.root / "times.json").write_text('{"a":1,"b":4,"c":2,"old":999}')
         self.assertEqual(schedule.plan(self.config, self.inventory, 2), [["b", "a"], ["c", "d"]])
 
+    def test_exclusive_costs_all_worker_slots(self):
+        config = {"history": "times.json", "exclusive": ["c"]}
+        for slots, expected in [(1, [["b"], ["c", "a", "d"]]),
+                                (4, [["c"], ["b", "a", "d"]])]:
+            self.config.write_text(json.dumps(dict(config, slots=slots)))
+            self.assertEqual(schedule.plan(self.config, self.inventory, 2), expected)
+
+    def test_invalid_slot_and_exclusive_settings(self):
+        for field, values in [
+            ("slots", [0, -1, 1.5, True, "4"]),
+            ("exclusive", ["a", [42], ["unlisted"], ["a", "a"], None]),
+        ]:
+            for value in values:
+                self.config.write_text(json.dumps({field: value}))
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
+                    schedule.plan(self.config, self.inventory, 2)
+
     def test_bad_config(self):
         for count in [0, -1, 5]:
             with self.assertRaises(ValueError):
