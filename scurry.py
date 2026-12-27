@@ -116,6 +116,8 @@ def main():
         if role in ("producer", "worker") and "prepare" in cfg:
             shell(cfg["prepare"])
         return
+    if op in ("run", "verify") and (bundle / "producer-failed.txt").exists():
+        raise SystemExit("Producer failed before publishing tests. See the producer log.")
     cfg = schedule.read(root / "config.json")
     index = cfg["index"]
     result = root / f"{index}.json"

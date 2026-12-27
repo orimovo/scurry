@@ -76,6 +76,18 @@ class Polling(unittest.TestCase):
 
 
 class CommandAdapter(unittest.TestCase):
+    def test_failed_producer_stops_worker_before_running_a_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / "scurry" / "bundle"
+            bundle.mkdir(parents=True)
+            (bundle / "producer-failed.txt").touch()
+            for op in ("run", "verify"):
+                result = subprocess.run([sys.executable, "-B", scurry.__file__, op],
+                                        env=dict(os.environ, RUNNER_TEMP=directory),
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Producer failed", result.stderr)
+
     def test_isolated_producer_workers_and_verifier(self):
         config = {
             "workers": 2,

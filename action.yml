@@ -89,13 +89,26 @@ runs:
     - if: inputs.role == 'producer'
       shell: bash
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" plan
-    - if: inputs.role == 'producer'
+    - id: publish
+      if: inputs.role == 'producer'
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
       with:
         name: ${{ steps.setup.outputs.name }}
         path: ${{ runner.temp }}/scurry/bundle
         retention-days: 1
         compression-level: 0
+        if-no-files-found: error
+    # A worker already waiting for this exact name must also wake on build failure.
+    - if: failure() && inputs.role == 'producer' && steps.publish.outcome != 'success' && steps.setup.outputs.name != ''
+      id: notify
+      shell: bash
+      run: echo "Producer failed before publishing tests. See the producer log." > "$RUNNER_TEMP/producer-failed.txt"
+    - if: failure() && steps.notify.outcome == 'success'
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.setup.outputs.name }}
+        path: ${{ runner.temp }}/producer-failed.txt
+        retention-days: 1
         if-no-files-found: error
     - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true' && (inputs.cache-mode == 'seed' || inputs.cache-mode == 'auto')
       uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
