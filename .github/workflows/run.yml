@@ -38,7 +38,7 @@ jobs:
         with:
           persist-credentials: false
       - id: pool
-        uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+        uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
         with:
           role: matrix
           config: ${{ inputs.config }}
@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+      - uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
         with:
           role: producer
           config: ${{ inputs.config }}
@@ -71,7 +71,7 @@ jobs:
         index: ${{ fromJSON(needs.matrix.outputs.indices) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+      - uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
         with:
           role: worker
           config: ${{ inputs.config }}
@@ -88,7 +88,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
-      - uses: orimovo/scurry@e3c4770fe877052c9e87761fbecc03f5b31c84ec
+      - uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
         with:
           role: verify
           config: ${{ inputs.config }}
