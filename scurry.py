@@ -76,6 +76,8 @@ def main():
     parser.add_argument("operation", choices=["setup", "build", "plan", "wait", "run", "verify"])
     op = parser.parse_args().operation
     root = Path(os.environ["RUNNER_TEMP"]) / "scurry"
+    if op == "setup" and root.exists():
+        raise ValueError("Use one Scurry role per job to prevent reuse of stale files")
     root.mkdir(exist_ok=True)
     bundle = root / "bundle"
     bundle.mkdir(exist_ok=True)
@@ -95,6 +97,8 @@ def main():
         name = f"scurry-{group}-{os.environ['GITHUB_RUN_ATTEMPT']}"
         (root / "name").write_text(name)
         role = os.environ["ROLE"]
+        if role == "producer" and "build" not in cfg:
+            raise ValueError("producer requires a build command")
         workers = int(os.environ["WORKERS"] or cfg.get("workers", 1))
         index = int(os.environ["INDEX"])
         if role not in ("producer", "worker", "verify") or not 0 <= index < workers <= 256:
