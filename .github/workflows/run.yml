@@ -1,7 +1,17 @@
 name: Scurry
 on:
   workflow_call:
+    secrets:
+      reuse-token:
+        required: false
     inputs:
+      share-key:
+        type: string
+      export-artifact:
+        type: boolean
+        default: false
+      reuse-from:
+        type: string
       config:
         type: string
         description: Inline YAML or JSON
@@ -39,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - id: pool
-        uses: orimovo/scurry@beta
+        uses: orimovo/scurry@v0.2.0-beta.1
         with:
           role: matrix
           config: ${{ inputs.config }}
@@ -56,7 +66,7 @@ jobs:
         name: ${{ fromJSON(needs.matrix.outputs.required) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@beta
+      - uses: orimovo/scurry@v0.2.0-beta.1
         with:
           role: required
           required-name: ${{ matrix.name }}
@@ -69,9 +79,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: orimovo/scurry@beta
+      - uses: orimovo/scurry@v0.2.0-beta.1
         with:
           role: producer
+          reuse-from: ${{ inputs.reuse-from }}
+          reuse-token: ${{ secrets.reuse-token }}
+          share-key: ${{ inputs.share-key }}
+          export-artifact: ${{ inputs.export-artifact }}
           config: ${{ inputs.config }}
           config-file: ${{ inputs.config-file }}
           workers: ${{ inputs.workers }}
@@ -90,7 +104,7 @@ jobs:
         index: ${{ fromJSON(needs.matrix.outputs.indices) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@beta
+      - uses: orimovo/scurry@v0.2.0-beta.1
         with:
           role: worker
           config: ${{ inputs.config }}
@@ -107,7 +121,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
-      - uses: orimovo/scurry@beta
+      - uses: orimovo/scurry@v0.2.0-beta.1
         with:
           role: verify
           config: ${{ inputs.config }}

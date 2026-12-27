@@ -33,7 +33,19 @@ inputs:
   cache-mode:
     description: off, seed (cold build and save), require (warm only), or auto
     default: 'off'
+  share-key:
+    description: Complete build identity shared by compatible repositories
+  export-artifact:
+    description: Publish a reusable local build on default branch pushes
+    default: 'false'
+  reuse-from:
+    description: Trusted owner/repo/.github/workflows/file.yml@source-revision
+  reuse-token:
+    description: Optional read-only Actions credential for the source repository
 outputs:
+  shared-hit:
+    description: Verified shared artifact restored
+    value: ${{ steps.shared.outputs.hit }}
   required:
     description: Independent required job names
     value: ${{ steps.setup.outputs.required }}
@@ -46,6 +58,14 @@ outputs:
 runs:
   using: composite
   steps:
+    - id: shared
+      if: inputs.role == 'producer' && github.event_name == 'push' && github.ref_type == 'branch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.reuse-from != '' && inputs.cache-mode == 'off'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.reuse-token }}
+        REUSE_FROM: ${{ inputs.reuse-from }}
+        SHARE_KEY: ${{ inputs.share-key }}
+      run: python3 -I "$GITHUB_ACTION_PATH/reuse.py" restore
     - if: (inputs.role == 'producer' || inputs.role == 'worker') && inputs.tools-key != '' && inputs.cache-mode != 'seed'
       id: tools
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
@@ -64,15 +84,24 @@ runs:
         INDEX: ${{ inputs.index }}
         INTERVAL: ${{ inputs.interval }}
         TIMEOUT: ${{ inputs.timeout }}
+        REUSE_FROM: ${{ inputs.reuse-from }}
+        EXPORT_ARTIFACT: ${{ inputs.export-artifact }}
         CACHE_MODE: ${{ inputs.cache-mode }}
         CACHE_KEY: ${{ inputs.cache-key }}
       run: |
+        if [[ -n "$REUSE_FROM" || "$EXPORT_ARTIFACT" == true ]]; then
+          test "$CACHE_MODE" = off
+          [[ -z "$REUSE_FROM" || "$EXPORT_ARTIFACT" != true ]]
+        fi
         case "$CACHE_MODE" in
           off) ;;
           seed|auto|require) test -n "$CACHE_KEY" ;;
           *) exit 1 ;;
         esac
         python3 "$GITHUB_ACTION_PATH/scurry.py" setup
+    - if: steps.shared.outputs.hit == 'true'
+      shell: bash
+      run: mv "$RUNNER_TEMP/scurry-import/bundle/tests.tar.zst" "$RUNNER_TEMP/scurry/bundle/tests.tar.zst"
     - if: inputs.role == 'required'
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
       with:
@@ -107,7 +136,7 @@ runs:
         path: ${{ runner.temp }}/scurry/bundle/tests.tar.zst
         key: scurry-v1-${{ inputs.cache-key }}
         fail-on-cache-miss: ${{ inputs.cache-mode == 'require' }}
-    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true'
+    - if: inputs.role == 'producer' && steps.restore.outputs.cache-hit != 'true' && steps.shared.outputs.hit != 'true'
       shell: bash
       env:
         MODE: ${{ inputs.cache-mode }}
@@ -117,6 +146,20 @@ runs:
     - if: inputs.role == 'producer'
       shell: bash
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" plan
+    - id: export
+      if: inputs.role == 'producer' && github.event_name == 'push' && github.ref_type == 'branch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.export-artifact == 'true' && inputs.reuse-from == ''
+      shell: bash
+      env:
+        SHARE_KEY: ${{ inputs.share-key }}
+      run: python3 -I "$GITHUB_ACTION_PATH/reuse.py" publish
+    - if: steps.export.outputs.name != ''
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.export.outputs.name }}
+        path: ${{ runner.temp }}/scurry/export/
+        if-no-files-found: error
+        retention-days: 3
+        compression-level: 0
     - id: publish
       if: inputs.role == 'producer'
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

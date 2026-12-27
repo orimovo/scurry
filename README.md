@@ -4,7 +4,7 @@ A GitHub Action that starts test workers while a producer builds, balances work 
 
 ## Use the packaged workflow
 
-Add this to your project's GitHub Actions workflow and commit a config like the one below. The beta tag tracks the current prerelease.
+Add this to your project's GitHub Actions workflow and commit a config like the one below. The original beta tag remains available.
 
 ```yaml
 on: [push, pull_request]
@@ -13,14 +13,14 @@ permissions:
   contents: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@beta
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.2.0-beta.1
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@beta` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.2.0-beta.1` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
@@ -84,3 +84,32 @@ required:
 ```
 
 Worker commands see `$SCURRY_INPUTS/fixtures` and `$SCURRY_INPUTS/helpers`. With nextest the test processes inherit these paths. See the [two-producer example](.github/workflows/example.yml), [Python unittest](examples/python) and [Node test runner](examples/node). The Python example schedules methods and the Node example schedules files. These are examples of the command interface.
+
+## Reuse a public build across repositories
+
+Both repositories must trust the entire source workflow and belong to the same account. Use a dedicated producer on a default branch push. Add these inputs to its reusable workflow call alongside the config.
+
+```yaml
+with:
+  config-file: .scurry.yml
+  export-artifact: true
+  share-key: linux-24.04-compiler-v3-<complete-input-digest>
+```
+
+In the consumer, pin the exact source revision you want to run. Replace both placeholders. Keep the Scurry action on the release tag.
+
+```yaml
+jobs:
+  test:
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.2.0-beta.1
+    with:
+      config-file: .scurry.yml
+      share-key: linux-24.04-compiler-v3-<complete-input-digest>
+      reuse-from: my-org/tools/.github/workflows/build.yml@<40-character-source-commit>
+    secrets:
+      reuse-token: ${{ secrets.SCURRY_READER }}
+```
+
+Give the reader only Actions read and Contents read on the public source. Keep project code and earlier steps trusted. Only default branch pushes attempt exchange. A missing token, expired artifact, API error, incompatible identity or failed integrity check runs the local build. Use the default cache-mode of `off` for these jobs. Tools and timing caches still work. Imported payloads cannot be re-exported. The producer action reports `shared-hit` on success.
+
+Scurry checks owner ID, source repository, default branch ancestry, workflow path, successful push, revision, attempt-specific name, runner OS and architecture, GitHub archive digest and payload digest. Exports expire after three days and payloads are limited to 512 MiB. This verifies transport and run identity. It cannot prove that a trusted workflow built the right thing. Derive the key from every relevant input including sources, dependencies, required outputs, runner image, target, toolchain and flags. Use one unique identity per exported payload. Never include secrets. Only the runnable file is shared. Discovery, scheduling, execution and verification still run in the consumer.

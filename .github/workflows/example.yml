@@ -11,6 +11,8 @@ jobs:
   demo:
     uses: ./.github/workflows/run.yml
     with:
+      export-artifact: true
+      share-key: fixture-v1
       tools-key: example-1
       tools-path: .prepared/tool
       config: |
@@ -36,6 +38,8 @@ jobs:
     uses: ./.github/workflows/run.yml
     with:
       group: python
+      reuse-from: orimovo/scurry/.github/workflows/example.yml@${{ github.sha }}
+      share-key: missing-reader-fallback
       config-file: examples/python/scurry.yml
   node:
     uses: ./.github/workflows/run.yml
