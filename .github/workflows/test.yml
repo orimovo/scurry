@@ -60,3 +60,17 @@ jobs:
         with:
           role: verify
           config: ${{ env.EXAMPLE }}
+  windows-preflight:
+    runs-on: windows-2022
+    steps:
+      - *checkout
+      - run: python -B -m unittest test_preflight
+      - uses: ./
+        id: restore
+        with:
+          role: preflight
+          preflight: restore
+          preflight-path: target/tests.tar.zst
+          preflight-key: smoke
+      - shell: bash
+        run: test "${{ steps.restore.outputs.preflight-hit }}" = false && test ! -e target/tests.tar.zst
