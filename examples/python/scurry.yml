@@ -1,0 +1,5 @@
+workers: 2
+adapter: command
+build: python3 -B examples/python/adapter.py list > "$SCURRY_ARCHIVE"
+discover: cp "$SCURRY_ARCHIVE" "$SCURRY_INVENTORY"
+execute: python3 -B examples/python/adapter.py run

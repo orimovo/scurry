@@ -1,0 +1,5 @@
+workers: 2
+adapter: command
+build: node examples/node/adapter.mjs list > "$SCURRY_ARCHIVE"
+discover: cp "$SCURRY_ARCHIVE" "$SCURRY_INVENTORY"
+execute: node examples/node/adapter.mjs run

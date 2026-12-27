@@ -1,5 +1,8 @@
 name: Test Scurry
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   actions: read
   contents: read

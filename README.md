@@ -4,7 +4,7 @@ A GitHub Action that starts test workers while a producer builds, balances work 
 
 ## Use the packaged workflow
 
-Add this to your project's GitHub Actions workflow and commit a config like the one below. The example pins the workflow to a tested revision.
+Add this to your project's GitHub Actions workflow and commit a config like the one below. The beta tag tracks the current prerelease.
 
 ```yaml
 on: [push, pull_request]
@@ -13,14 +13,14 @@ permissions:
   contents: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@e4202972c62edc17f22ee60cdc49f6053f7a874f
+    uses: orimovo/scurry/.github/workflows/run.yml@beta
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@<commit>` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@beta` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
@@ -56,3 +56,31 @@ For other languages set `adapter: command`. Build writes a payload to `$SCURRY_A
 The producer accepts `cache-mode` and `cache-key`. Default off. Seed builds cold and saves, require demands an exact hit, auto restores or builds. Use a unique key for all build inputs including the candidate tree, compiler, OS, target, feature set, paths and catalogue. Set tools-key and tools-path for a separate layer restored before prepare. The producer saves those paths after prepare. Include the tool versions and dependency lock digest in the key. Make prepare check the restored tools and install missing ones. Keep secrets and executable code from untrusted sources out of caches. Never trust a cache from an untrusted producer. Test results are always recomputed.
 
 This experimental version uses fixed assignments per run. A failed worker fails the run. Treat config as executable repository code and never run untrusted branches under privileged triggers. Requires Python 3, Ruby for YAML and the GitHub CLI, all provided on standard Ubuntu runners.
+
+## Timing history
+
+Set a stable `history-key` in the config. Choose a different name for each suite, feature profile and toolchain family. Scurry adds the OS and architecture. The default window holds the last five successful observations per test. Use `statistic: mean` for the arithmetic average or `median` for less sensitivity to outliers.
+
+```yaml
+history-key: linux-host-rust195
+window: 5
+statistic: median
+slots: 4
+prioritize: true
+```
+
+The verifier saves a new immutable snapshot only after exact coverage passes. Pull requests can read permitted history but do not publish timing snapshots. GitHub cache visibility applies across branches. Concurrent runs can start with the same history and the latest saved snapshot wins. History is a scheduling hint. An empty cache falls back to the optional history file, then to balanced counts. Changing source invalidates the runnable archive when keyed correctly, while durations remain useful.
+
+The nextest adapter starts longer tests first using a lower-priority tool config. Repository overrides take precedence. To account for tests that occupy an entire worker, provide `slots` and an `exclusive` list of exact IDs already marked exclusive by your test engine. This changes the expected cost only. Use `prioritize: false` to compare with native scheduling.
+
+## Independent producers and language adapters
+
+The packaged workflow starts an extra job for each entry in `required`. Each command writes regular files to its own output directory. Scurry checks paths, SHA-256 digests and executable flags before making the files available to workers. By default the main build runs concurrently. Set `build-needs-inputs: true` when the build also needs these files. Include their identity in the runnable cache key.
+
+```yaml
+required:
+  fixtures: ./ci/fixtures "$SCURRY_OUTPUT"
+  helpers: ./ci/helpers "$SCURRY_OUTPUT"
+```
+
+Worker commands see `$SCURRY_INPUTS/fixtures` and `$SCURRY_INPUTS/helpers`. With nextest the test processes inherit these paths. See the [two-producer example](.github/workflows/example.yml), [Python unittest](examples/python) and [Node test runner](examples/node). The Python example schedules methods and the Node example schedules files. These are examples of the command interface.

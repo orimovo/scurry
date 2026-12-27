@@ -15,14 +15,30 @@ jobs:
       tools-path: .prepared/tool
       config: |
         workers: 2
+        history-key: smoke-demo
+        required:
+          fixture: echo ready > "$SCURRY_OUTPUT/fixture"
+          extra: echo ready > "$SCURRY_OUTPUT/extra"
         adapter: command
         prepare: mkdir -p .prepared && echo ready > .prepared/tool
         build: cp .prepared/tool "$SCURRY_ARCHIVE"
         discover: echo '{"first":{}, "second":{}}' > "$SCURRY_INVENTORY"
         execute: |
           cmp "$SCURRY_ARCHIVE" .prepared/tool
+          cmp "$SCURRY_INPUTS/fixture/fixture" "$SCURRY_INPUTS/extra/extra"
           python3 - <<'PY'
           import json, os
           key, = json.load(open(os.environ["SCURRY_PLAN"]))[int(os.environ["SCURRY_INDEX"])]
           json.dump({key: 0.1}, open(os.environ["SCURRY_RESULT"], "w"))
           PY
+
+  python:
+    uses: ./.github/workflows/run.yml
+    with:
+      group: python
+      config-file: examples/python/scurry.yml
+  node:
+    uses: ./.github/workflows/run.yml
+    with:
+      group: node
+      config-file: examples/node/scurry.yml

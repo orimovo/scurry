@@ -7,7 +7,9 @@ import re
 import subprocess
 import time
 
+import history as timing_history
 import schedule
+import required
 
 
 def config(inline, filename):
@@ -30,11 +32,27 @@ puts JSON.generate(YAML.safe_load(src))
 """
         data = json.loads(subprocess.check_output(["ruby", "-e", loader], input=source, text=True))
     allowed = {"build", "prepare", "strategy", "history", "workers", "adapter", "execute", "discover",
-               "exclusive", "slots", "prioritize"}
+               "exclusive", "slots", "prioritize", "history-key", "statistic", "window", "required", "build-needs-inputs"}
     if not isinstance(data, dict) or data.keys() - allowed:
         raise ValueError(f"expected a mapping with keys from {sorted(allowed)}")
     for key, value in data.items():
-        if key == "exclusive":
+        if key == "required":
+            if not isinstance(value, dict) or not all(isinstance(cmd, str) and cmd.strip() for cmd in value.values()):
+                raise ValueError("required must map names to shell commands")
+            required.validate_names(list(value))
+        elif key == "build-needs-inputs":
+            if type(value) is not bool:
+                raise ValueError("build-needs-inputs must be boolean")
+        elif key == "history-key":
+            if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", value):
+                raise ValueError("history-key must be a stable suite identifier")
+        elif key == "statistic":
+            if value not in ("mean", "median"):
+                raise ValueError("statistic must be mean or median")
+        elif key == "window":
+            if type(value) is not int or not 1 <= value <= 30:
+                raise ValueError("window must be between 1 and 30")
+        elif key == "exclusive":
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
                 raise ValueError("exclusive requires a list of test IDs")
         elif key == "prioritize":
@@ -110,11 +128,17 @@ def main():
         name = f"scurry-{group}-{os.environ['GITHUB_RUN_ATTEMPT']}"
         (root / "name").write_text(name)
         role = os.environ["ROLE"]
+        cfg["requires"] = list(cfg.get("required", {}))
+        if role == "required":
+            requested = os.environ["REQUIRED_NAME"]
+            if requested not in cfg["requires"]:
+                raise ValueError("required job is absent from config")
+            name += "-required-" + requested
         if role in ("producer", "matrix") and "build" not in cfg:
             raise ValueError("producer requires a build command")
         workers = int(os.environ["WORKERS"] or cfg.get("workers", 1))
         index = int(os.environ["INDEX"])
-        if role not in ("producer", "worker", "verify", "matrix") or not 0 <= index < workers <= 256:
+        if role not in ("producer", "worker", "verify", "matrix", "required") or not 0 <= index < workers <= 256:
             raise ValueError("invalid role, worker count or index")
         if int(os.environ["INTERVAL"]) < 2 or not 1 <= int(os.environ["TIMEOUT"]) <= 3600:
             raise ValueError("invalid poll interval or timeout")
@@ -122,7 +146,17 @@ def main():
         (root / "config.json").write_text(json.dumps(cfg))
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"name={name}\nindex={index}", file=output)
+            print(f"required={json.dumps(cfg['requires'])}", file=output)
+            needs_inputs = role == "worker" or (role == "producer" and cfg.get("build-needs-inputs"))
+            print(f"fetch={int(bool(needs_inputs and cfg['requires']))}", file=output)
+            print(f"history={cfg.get('history-key', '')}", file=output)
             print(f"matrix={json.dumps(list(range(workers)))}", file=output)
+        if role == "required":
+            directory = root / "output"
+            directory.mkdir()
+            os.environ["SCURRY_OUTPUT"] = str(directory)
+            shell(cfg["required"][requested])
+            required.publish(root, requested)
         if role in ("producer", "worker") and "prepare" in cfg:
             shell(cfg["prepare"])
         return
@@ -131,7 +165,7 @@ def main():
     cfg = schedule.read(root / "config.json")
     index = cfg["index"]
     result = root / f"{index}.json"
-    os.environ.update(SCURRY_ARCHIVE=str(archive), SCURRY_INVENTORY=str(inventory),
+    os.environ.update(SCURRY_INPUTS=str(root / "inputs"), SCURRY_ARCHIVE=str(archive), SCURRY_INVENTORY=str(inventory),
                       SCURRY_PLAN=str(plan), SCURRY_INDEX=str(index), SCURRY_RESULT=str(result))
     adapter = ["python3", str(Path(__file__).with_name("nextest.py"))]
     if op == "build":
@@ -142,7 +176,9 @@ def main():
         else:
             subprocess.run([*adapter, "discover", archive, inventory], check=True)
         settings = {k: cfg[k] for k in ("strategy", "history", "slots", "exclusive") if k in cfg}
-        if "history" in settings:
+        if "history-key" in cfg:
+            settings["history"] = str(timing_history.predict(root, cfg))
+        elif "history" in settings:
             settings["history"] = str(Path(settings["history"]).resolve())
         options = root / "schedule.json"
         options.write_text(json.dumps(settings))
@@ -166,6 +202,8 @@ def main():
             subprocess.run([*adapter, "run", archive, plan, str(index), result], check=True)
     else:
         times = schedule.verify(schedule.read(inventory), schedule.read(plan), root / "results")
+        if "history-key" in cfg:
+            timing_history.learn(root, cfg, times)
         (root / "timings.json").write_text(json.dumps(times, sort_keys=True))
         message = f"Verified {len(times)} successful tests in {len(schedule.read(plan))} shards"
         print(message)

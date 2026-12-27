@@ -31,6 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      required: ${{ steps.pool.outputs.required }}
       indices: ${{ steps.pool.outputs.matrix }}
     steps:
       - &checkout
@@ -38,19 +39,37 @@ jobs:
         with:
           persist-credentials: false
       - id: pool
-        uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
+        uses: orimovo/scurry@beta
         with:
           role: matrix
           config: ${{ inputs.config }}
           config-file: ${{ inputs.config-file }}
           workers: ${{ inputs.workers }}
+  inputs:
+    needs: matrix
+    if: needs.matrix.outputs.required != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.matrix.outputs.required) }}
+    steps:
+      - *checkout
+      - uses: orimovo/scurry@beta
+        with:
+          role: required
+          required-name: ${{ matrix.name }}
+          config: ${{ inputs.config }}
+          config-file: ${{ inputs.config-file }}
+          group: ${{ inputs.group }}
   producer:
     needs: matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
+      - uses: orimovo/scurry@beta
         with:
           role: producer
           config: ${{ inputs.config }}
@@ -71,7 +90,7 @@ jobs:
         index: ${{ fromJSON(needs.matrix.outputs.indices) }}
     steps:
       - *checkout
-      - uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
+      - uses: orimovo/scurry@beta
         with:
           role: worker
           config: ${{ inputs.config }}
@@ -88,7 +107,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
-      - uses: orimovo/scurry@d42fb6a04918d6d50a6c2fefb1f591c6998a4442
+      - uses: orimovo/scurry@beta
         with:
           role: verify
           config: ${{ inputs.config }}
