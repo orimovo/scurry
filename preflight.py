@@ -108,12 +108,12 @@ def check_receipt(job, artifact):
         raise ValueError("missing producer receipt")
 
 
-def merged_pr(run, head, repo):
+def merged_pr(run, head, repo, pulls):
     # GitHub clears workflow_runs.pull_requests after branch deletion. Bind
     # the run to the actual merge via the PR, then check the synthetic merge
     # used by pull_request against the complete accepted source tree.
     sha = os.environ["GITHUB_SHA"]
-    pr, = api(f"commits/{sha}/pulls")
+    pr, = pulls
     title = re.fullmatch(r"Scurry PR ([1-9][0-9]*) at ([0-9a-f]{40})", run["display_title"])
     if not (pr["state"] == "closed" and pr["merged_at"] and pr["merge_commit_sha"] == sha
             and pr["base"]["ref"] == "main" and pr["head"]["sha"] == head
@@ -129,13 +129,21 @@ def merged_pr(run, head, repo):
     return pr
 
 
+def prebuild_run(head):
+    runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=50")["workflow_runs"]
+    return next(r for r in runs if r["path"] == ".github/workflows/prebuild.yml")
+
+
 def locate(head, merged=False):
     repo = int(os.environ["GITHUB_REPOSITORY_ID"])
-    runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=50")["workflow_runs"]
-    run = next(r for r in runs if r["path"] == ".github/workflows/prebuild.yml")
     if merged:
-        pr = merged_pr(run, head, repo)
+        # The merge and the PR run are independent reads. Join before trusting either.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pulls = pool.submit(api, f"commits/{os.environ['GITHUB_SHA']}/pulls")
+            run = prebuild_run(head)
+            pr = merged_pr(run, head, repo, pulls.result())
     else:
+        run = prebuild_run(head)
         pr, = run["pull_requests"]
     early = os.environ.get("EARLY") == "true"
     running = early and not merged and run["status"] == "in_progress" and run["conclusion"] is None
@@ -241,7 +249,12 @@ def main():
         try:
             restore(path)
         except Exception as error:
-            print(f"Preflight miss ({type(error).__name__}). Build locally.")
+            # Only emit fixed diagnostic labels. API errors may contain untrusted text.
+            reasons = {"merged tree changed", "queue inputs changed", "unverified merge",
+                       "different PR workflow tree", "untrusted or superseded PR build",
+                       "missing producer receipt", "wrong or expired artifact"}
+            reason = str(error) if type(error) is ValueError and str(error) in reasons else type(error).__name__
+            print(f"Preflight miss ({reason}). Build locally.")
             result = "hit=false"
         else:
             result = "hit=true"
