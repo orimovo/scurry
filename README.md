@@ -258,6 +258,30 @@ back to the usual build path. Use cache mode `off` for an unconditional
 local build on a miss. Cross-repository imports and exports disable this
 option. A hit still runs all tests.
 
+### Check for a concurrent merge
+
+From a trusted Scurry checkout with authenticated GitHub CLI access, run
+`python3 -I merge_guard.py OWNER/REPO 42` immediately before a direct merge.
+This reads only metadata. It checks that the PR includes current main, that
+its latest Preflight succeeded for the exact head and merge tree, and that
+both refs still match at the end.
+
+| Exit | Result |
+| --- | --- |
+| 0 | Preflight is ready for the printed head and base |
+| 1 or 2 | API failure or invalid inputs or provenance |
+| 3 | Stale branch, changed refs or outdated merge build |
+| 4 or 5 | Missing or pending Preflight, or unsuccessful Preflight |
+| 6 | Branch update requested |
+
+Add `--update` to request GitHub's update-branch operation **only** when an
+open same-repository PR is behind main. The request pins the expected PR
+head. Wait for the new checks and run the guard again. It never merges,
+approves or downloads PR code. Keep all required checks and merge using the
+printed head SHA as a condition. Another merge can race this check and
+artifacts can expire. The consumer still validates every restore and
+falls back to a local build on mismatch.
+
 ## Optional cleanup after CI
 
 Add this file as `.github/workflows/cleanup.yml` on your default branch.
