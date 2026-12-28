@@ -201,6 +201,25 @@ class Hosts(unittest.TestCase):
             preflight.main()
             self.assertEqual(Path(temp, "result").read_text(), "hit=false\n")
 
+    def test_save_reads_utf8_event_on_windows(self):
+        # U+FE0F includes a byte undefined in the Windows-1252 code page.
+        read = Path.read_text
+
+        def windows_text(path, encoding=None):
+            return read(path, encoding=encoding or "cp1252")
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request",
+                GITHUB_EVENT_PATH=temp + "/event", GITHUB_REPOSITORY_ID="1", RUNNER_TEMP=temp,
+                GITHUB_RUN_ATTEMPT="1", EARLY="false"), patch.object(preflight, "git", return_value="head"), patch.object(
+                    preflight, "name", return_value="key"), patch.object(Path, "read_text", windows_text):
+            pr = dict(body="Warning \u26a0\ufe0f", base=dict(ref="main", repo=dict(id=1)),
+                      head=dict(sha="head", repo=dict(id=1)))
+            Path(temp, "event").write_text(preflight.json.dumps(dict(pull_request=pr), ensure_ascii=False),
+                                           encoding="utf-8")
+            source = Path(temp, "input")
+            source.write_bytes(b"data")
+            self.assertEqual(preflight.save(source), "name=key")
+
     def test_save_requires_same_repo_head(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request",
                 GITHUB_EVENT_PATH=temp + "/event", GITHUB_REPOSITORY_ID="1", RUNNER_TEMP=temp,

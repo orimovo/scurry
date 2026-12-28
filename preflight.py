@@ -211,7 +211,7 @@ def restore(destination):
 def save(source):
     if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
         raise ValueError("Preflight saves require pull_request")
-    pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["pull_request"]
     if not (pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == int(os.environ["GITHUB_REPOSITORY_ID"])
             and pr["base"]["ref"] == "main" and git("rev-parse", "HEAD") == pr["head"]["sha"]):
         raise ValueError("expected same-repository PR head targeting main")
