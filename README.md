@@ -14,14 +14,14 @@ permissions:
   pull-requests: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.6
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.7
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.6` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.7` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
@@ -130,7 +130,7 @@ In the consumer, pin the exact source revision you want to run. Replace both pla
 ```yaml
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.6
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.7
     with:
       config-file: .scurry.yml
       share-key: linux-24.04-compiler-v3-<complete-input-digest>
@@ -156,7 +156,7 @@ Check out the exact PR head when saving. Cancel superseded runs by PR number.
 The reusable workflow selects the head automatically for saves.
 
 ```yaml
-- uses: orimovo/scurry@v0.3.0-beta.6
+- uses: orimovo/scurry@v0.3.0-beta.7
   with:
     role: producer
     config-file: scurry.yml
@@ -171,7 +171,7 @@ Validate the file format before installing it.
 
 ```yaml
 - id: bundle
-  uses: orimovo/scurry@v0.3.0-beta.6
+  uses: orimovo/scurry@v0.3.0-beta.7
   with:
     role: preflight
     preflight: save
@@ -266,7 +266,7 @@ jobs:
   cleanup:
     permissions:
       actions: read
-    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.6
+    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.7
     with:
       groups: 'ci.yml: tests'
       dry-run: true
