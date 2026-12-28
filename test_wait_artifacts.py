@@ -18,6 +18,28 @@ class Worker(unittest.TestCase):
         with patch.object(w, "pages", return_value=ambiguous), self.assertRaises(ValueError):
             w.wait(ENV)
 
+    def test_first_attempt_stops_after_failed_upload_even_with_pending_sibling(self):
+        job = dict(name="companions / intel", run_id=11, status="completed", conclusion="failure")
+        now = [0]
+
+        def advance(seconds):
+            now[0] += seconds
+
+        def poll(url, deadline):
+            if "/jobs?" in url:
+                return [dict(jobs=[dict(job, run_id=22), job])]
+            return [dict(artifacts=[CLI])]
+        with patch.object(w.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(w.time, "sleep", side_effect=advance), \
+                patch.object(w, "pages", side_effect=poll), self.assertRaisesRegex(RuntimeError, "intel"):
+            w.wait(dict(ENV, PRODUCERS="arm\nintel"))
+        self.assertLess(now[0], 90)
+
+    def test_first_attempt_consumes_files_while_producer_still_tests(self):
+        with patch.object(w, "pages", return_value=READY) as read:
+            w.wait(dict(ENV, PRODUCERS="build"))
+            self.assertEqual(read.call_count, 1)
+
     @patch.object(w.time, "sleep")
     def test_only_live_exact_names_in_run_across_pages(self, sleep):
         for wrong in [dict(LIB, expired=True), dict(LIB, name="libs-1"), dict(LIB, workflow_run={"id": 12})]:

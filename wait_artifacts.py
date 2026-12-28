@@ -23,20 +23,23 @@ def pages(endpoint, deadline):
 
 
 def finished(jobs, producers):
+    complete = True
     for name in producers:
         matches = [j for j in jobs if j["name"] == name or j["name"].endswith(" / " + name)]
         if len(matches) > 1:
             raise ValueError("ambiguous producer job")
         if not matches or matches[0]["status"] != "completed":
-            return False
+            complete = False
+            continue
         if matches[0]["conclusion"] != "success":
-            raise RuntimeError("producer did not succeed")
-    return True
+            raise RuntimeError(f"producer {name!r} did not succeed")
+    return complete
 
 
 def wait(env):
     names = lines(env["NAMES"])
-    producers = lines(env.get("PRODUCERS", "")) if int(env["GITHUB_RUN_ATTEMPT"]) > 1 else set()
+    producers = lines(env.get("PRODUCERS", ""))
+    retry = int(env["GITHUB_RUN_ATTEMPT"]) > 1
     interval, timeout = int(env["INTERVAL"]), int(env["TIMEOUT"])
     if not names or not 1 <= interval <= 300 or not 1 <= timeout <= 21600:
         raise ValueError("need artifact names and positive bounded interval and timeout")
@@ -44,16 +47,18 @@ def wait(env):
     root = f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{run}"
     start = time.monotonic()
     deadline = start + timeout
+    check_jobs_at = start + 30
     failures = 0
     polls = 0
     print(f"Worker ready. Waiting for {len(names)} artifact(s) from run {run}.", flush=True)
     while time.monotonic() < deadline:
         try:
-            if producers:
+            if producers and (retry or time.monotonic() >= check_jobs_at):
                 data = pages(root + "/jobs?filter=latest&per_page=100", deadline)
                 if finished([j for page in data for j in page["jobs"] if j["run_id"] == run], producers):
                     producers.clear()
-            if not producers:
+                check_jobs_at = time.monotonic() + 45
+            if not retry or not producers:
                 data = pages(root + "/artifacts?per_page=100", deadline)
                 seen = {}
                 for page in data:
