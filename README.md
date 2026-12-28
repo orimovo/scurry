@@ -86,7 +86,7 @@ arriving does not mean the producer has finished all its checks.
 Waits cover exact, unexpired names in the current run. Use attempt-specific
 names for a full rerun. If partial reruns need immutable same-run inputs
 with stable names, set `producers` to their job display names, one per line.
-On retries the latest matching jobs must succeed first. Multiple live artifacts with the same requested name fail closed. Polling slows during long builds. Keep publication
+On retries the latest matching jobs must succeed first. Multiple live artifacts with the same requested name fail closed. By default the polling interval grows from 6 to 12 seconds during the first three minutes, then up to 45 seconds on longer builds. The action reports elapsed wait time and poll count. Keep publication
 jobs downstream of every validation gate. A timeout fails the step unless
 the caller explicitly provides a fallback.
 

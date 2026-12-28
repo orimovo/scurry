@@ -54,3 +54,20 @@ class Worker(unittest.TestCase):
         for bad in (dict(NAMES=" "), dict(NAMES="x\nx"), dict(TIMEOUT="0"), dict(INTERVAL="-1")):
             with self.assertRaises(ValueError):
                 w.wait(dict(ENV, **bad))
+
+    def test_responsive_then_backs_off_on_long_builds(self):
+        now = [0]
+        pauses = []
+
+        def advance(delay):
+            pauses.append(delay)
+            now[0] += delay
+
+        with patch.object(w.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(w.time, "sleep", side_effect=advance), \
+                patch.object(w, "pages", side_effect=[[]] * 21 + [READY]):
+            w.wait(dict(ENV, TIMEOUT="600"))
+        self.assertEqual(pauses[:5], [5] * 5)
+        self.assertEqual(pauses[5:18], [12] * 13)
+        self.assertGreater(pauses[18], 12)
+        self.assertLessEqual(max(pauses), 45)

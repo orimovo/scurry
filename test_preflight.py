@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -53,8 +54,15 @@ class Hosts(unittest.TestCase):
             "actions/runs/2/attempts/1/jobs?per_page=100": dict(total_count=1, jobs=[job]),
             "actions/runs/2/artifacts?per_page=100": dict(total_count=1, artifacts=[artifact]),
         }
+        joined = Barrier(2)
+
+        def lookup(path):
+            if path.startswith(("actions/runs?", "commits/")):
+                joined.wait(timeout=3)
+            return metadata[path]
+
         with patch.dict(os.environ, GITHUB_REPOSITORY_ID="1", GITHUB_SHA="merge", EARLY="true"), \
-                patch.object(preflight, "api", side_effect=metadata.__getitem__), \
+                patch.object(preflight, "api", side_effect=lookup), \
                 patch.object(preflight, "git", return_value="approved"), \
                 patch.object(preflight, "name", return_value="key-1"), \
                 patch.object(preflight, "check_receipt") as receipt:

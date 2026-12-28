@@ -42,7 +42,8 @@ def wait(env):
         raise ValueError("need artifact names and positive bounded interval and timeout")
     run = int(env["GITHUB_RUN_ID"])
     root = f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{run}"
-    deadline = time.monotonic() + timeout
+    start = time.monotonic()
+    deadline = start + timeout
     failures = 0
     polls = 0
     print(f"Worker ready. Waiting for {len(names)} artifact(s) from run {run}.", flush=True)
@@ -63,7 +64,7 @@ def wait(env):
                 if any(len(ids) > 1 for ids in seen.values()):
                     raise ValueError("ambiguous artifact name, use attempt-specific inputs")
                 if names <= seen.keys():
-                    print("All requested artifacts are available.")
+                    print(f"All requested artifacts are available after {time.monotonic() - start:.1f}s ({polls + 1} polls).")
                     return
             failures = 0
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -72,7 +73,9 @@ def wait(env):
                 raise
         # Long cold builds should not exhaust a shared API allowance.
         polls += 1
-        pause = interval if polls < 6 else max(interval, min(45, 2 * polls))
+        # Keep detection responsive through the first three minutes of a build.
+        cap = 12 if time.monotonic() - start < 180 else 45
+        pause = interval if polls < 6 else max(interval, min(cap, 2 * polls))
         time.sleep(max(0, min(pause, deadline - time.monotonic())))
     raise TimeoutError("Scurry artifact wait expired")
 
