@@ -1,5 +1,4 @@
 """Direct merge readiness and writes, using offline GitHub responses."""
-from copy import deepcopy
 import unittest
 from unittest.mock import Mock, call
 
@@ -22,32 +21,53 @@ class Guard(unittest.TestCase):
         self.merge = dict(sha=MERGE, parents=[dict(sha=BASE), dict(sha=HEAD)], tree=dict(sha="same"))
         self.source = dict(sha=HEAD, tree=dict(sha="same"))
 
+    def refs(self, head=HEAD, base=BASE):
+        return [self.pr, dict(ref="refs/heads/topic", object=dict(type="commit", sha=head)),
+                dict(ref="refs/heads/main", object=dict(type="commit", sha=base))]
+
     def status(self, update=False, after=None):
-        read = Mock(side_effect=[self.pr, self.compare, dict(workflow_runs=[self.run]),
-                                 self.merge, self.source, after or self.pr])
+        read = Mock(side_effect=[*self.refs(), self.compare, dict(workflow_runs=[self.run]),
+                                 self.merge, self.source, *(after or self.refs())])
         result = check(REPO, 4, update, read)[0]
         self.assertTrue(all(len(c.args) == 1 for c in read.call_args_list))
         return result
 
     def test_ready_reads_only_and_rechecks_main_and_head(self):
         self.assertEqual(self.status(True), 0)
-        for side in ("head", "base"):
-            changed = deepcopy(self.pr)
-            changed[side]["sha"] = "d" * 40
-            self.assertEqual(self.status(True, changed), 3)
+        self.assertEqual(self.status(True, self.refs(head="d" * 40)), 3)
+        self.assertEqual(self.status(True, self.refs(base="d" * 40)), 3)
+
+    def test_cached_pr_base_cannot_mask_a_new_main_commit(self):
+        def request(path):
+            return {
+                "repos/owner/repo/pulls/4": self.pr,
+                "repos/owner/repo/git/ref/heads/topic": self.refs()[1],
+                "repos/owner/repo/git/ref/heads/main": self.refs(base=MERGE)[2],
+                f"repos/owner/repo/compare/{MERGE}...{HEAD}?per_page=1":
+                    dict(base_commit=dict(sha=MERGE), merge_base_commit=dict(sha=BASE)),
+                f"repos/owner/repo/compare/{BASE}...{HEAD}?per_page=1": self.compare,
+                f"repos/owner/repo/actions/runs?event=pull_request&head_sha={HEAD}&per_page=50":
+                    dict(workflow_runs=[self.run]),
+                f"repos/owner/repo/git/commits/{MERGE}": self.merge,
+                f"repos/owner/repo/git/commits/{HEAD}": self.source,
+            }[path]
+        self.assertEqual(check(REPO, 4, request=request)[0], 3)
+
+    def test_superseded_head_does_not_update(self):
+        read = Mock(side_effect=self.refs(head="d" * 40))
+        self.assertEqual(check(REPO, 4, True, read)[0], 3)
+        self.assertTrue(all(len(c.args) == 1 for c in read.call_args_list))
 
     def test_only_opted_in_stale_branch_gets_a_compare_and_swap(self):
         self.compare["merge_base_commit"]["sha"] = "old"
         self.assertEqual(self.status(), 3)
-        requester = Mock(side_effect=[self.pr, self.compare, self.pr, {}])
+        requester = Mock(side_effect=[*self.refs(), self.compare, *self.refs(), {}])
         self.assertEqual(check(REPO, 4, True, requester)[0], 6)
         self.assertEqual(requester.call_args_list[-1], call("repos/owner/repo/pulls/4/update-branch",
                          "--method", "PUT", "-f", "expected_head_sha=" + HEAD))
-        changed = deepcopy(self.pr)
-        changed["head"]["sha"] = "d" * 40
-        requester = Mock(side_effect=[self.pr, self.compare, changed])
+        requester = Mock(side_effect=[*self.refs(), self.compare, *self.refs(head="d" * 40)])
         self.assertEqual(check(REPO, 4, True, requester)[0], 3)
-        self.assertEqual(requester.call_count, 3)
+        self.assertTrue(all(len(c.args) == 1 for c in requester.call_args_list))
 
     def test_rejects_fork_closed_pr_and_wrong_base_before_writing(self):
         for change in (dict(head=dict(ref="fork", repo=dict(id=8))),
