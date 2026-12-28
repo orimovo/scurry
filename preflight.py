@@ -60,6 +60,16 @@ def api(path):
 
 
 def candidate(event, ref):
+    if event == "push" and ref == "refs/heads/main":
+        if not (os.environ.get("MERGED") == "true" and os.environ["DEFAULT_BRANCH"] == "main"
+                and os.environ.get("EARLY") == "true"):
+            raise ValueError("merged reuse requires an explicit opt-in and producer receipts")
+        _, head = git("show", "-s", "--format=%P", "HEAD").split()
+        # No excluded paths here. Even a merge conflict resolution outside
+        # the configured key requires a fresh build on the default branch.
+        if git("rev-parse", head + "^{tree}") != git("rev-parse", "HEAD^{tree}"):
+            raise ValueError("merged tree changed")
+        return head
     if event == "push" and ref.startswith("refs/heads/mergify/merge-queue/"):
         parents = git("show", "-s", "--format=%P", "HEAD").split()
         if len(parents) == 2:
@@ -98,19 +108,43 @@ def check_receipt(job, artifact):
         raise ValueError("missing producer receipt")
 
 
-def locate(head):
+def merged_pr(run, head, repo):
+    # GitHub clears workflow_runs.pull_requests after branch deletion. Bind
+    # the run to the actual merge via the PR, then check the synthetic merge
+    # used by pull_request against the complete accepted source tree.
+    sha = os.environ["GITHUB_SHA"]
+    pr, = api(f"commits/{sha}/pulls")
+    title = re.fullmatch(r"Scurry PR ([1-9][0-9]*) at ([0-9a-f]{40})", run["display_title"])
+    if not (pr["state"] == "closed" and pr["merged_at"] and pr["merge_commit_sha"] == sha
+            and pr["base"]["ref"] == "main" and pr["head"]["sha"] == head
+            and pr["base"]["repo"]["id"] == pr["head"]["repo"]["id"] == repo
+            and run["updated_at"] <= pr["merged_at"] and title and int(title[1]) == pr["number"]
+            and all(p["number"] == pr["number"] for p in run["pull_requests"])):
+        raise ValueError("unverified merge")
+    merge = api("git/commits/" + title[2])
+    _, source = merge["parents"]
+    if not (merge["sha"] == title[2] and source["sha"] == head
+            and merge["tree"]["sha"] == git("rev-parse", "HEAD^{tree}")):
+        raise ValueError("different PR workflow tree")
+    return pr
+
+
+def locate(head, merged=False):
     repo = int(os.environ["GITHUB_REPOSITORY_ID"])
     runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=50")["workflow_runs"]
     run = next(r for r in runs if r["path"] == ".github/workflows/prebuild.yml")
-    pr, = run["pull_requests"]
+    if merged:
+        pr = merged_pr(run, head, repo)
+    else:
+        pr, = run["pull_requests"]
     early = os.environ.get("EARLY") == "true"
-    running = early and run["status"] == "in_progress" and run["conclusion"] is None
+    running = early and not merged and run["status"] == "in_progress" and run["conclusion"] is None
     if not ((running or (run["status"] == "completed" and run["conclusion"] == "success"))
             and run["event"] == "pull_request" and run["head_sha"] == pr["head"]["sha"] == head
             and run["repository"]["id"] == run["head_repository"]["id"] == repo
             and pr["base"]["repo"]["id"] == pr["head"]["repo"]["id"] == repo
             and pr["base"]["ref"] == "main" and pr["head"]["ref"] == run["head_branch"]
-            and api("git/ref/heads/" + quote(run["head_branch"], safe="/"))["object"]["sha"] == head):
+            and (merged or api("git/ref/heads/" + quote(run["head_branch"], safe="/"))["object"]["sha"] == head)):
         raise ValueError("untrusted or superseded PR build")
     key = name(run["run_attempt"])
     if early:
@@ -130,7 +164,10 @@ def locate(head):
             and origin["head_sha"] == head and origin["repository_id"] == origin["head_repository_id"] == repo
             and 0 < item["size_in_bytes"] <= LIMIT + 1048576):
         raise ValueError("wrong or expired artifact")
-    if running:
+    if merged and not (early and jobs[key]["runner_group_id"] == 0
+                       and jobs[key]["runner_group_name"] == "GitHub Actions"):
+        raise ValueError("expected a GitHub-hosted producer")
+    if running or merged:
         check_receipt(jobs[key], item)
     return item
 
@@ -157,7 +194,7 @@ def restore(destination):
     head = candidate(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"])
     if git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"] or fingerprint(head) != fingerprint("HEAD"):
         raise ValueError("queue inputs changed")
-    item = locate(head)
+    item = locate(head, merged=os.environ["GITHUB_REF"] == "refs/heads/main")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         path = Path(tmp) / "artifact.zip"

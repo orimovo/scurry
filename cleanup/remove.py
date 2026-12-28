@@ -61,7 +61,7 @@ def artifacts(run, pattern):
                 yield int(item["id"]), item["size_in_bytes"]
 
 
-def candidates(trigger, repo_id, owner, transfers, preflight="", closed=""):
+def candidates(trigger, repo_id, owner, transfers, preflight="", closed="", merged=""):
     if (trigger["status"] != "completed" or trigger["repository"]["id"] != repo_id
             or (trigger.get("head_repository") or {}).get("id") != repo_id):
         return
@@ -72,8 +72,20 @@ def candidates(trigger, repo_id, owner, transfers, preflight="", closed=""):
     if workflow in transfers:
         if trigger["conclusion"] == "success" and trigger["event"] in ("push", "workflow_dispatch", "merge_group", "pull_request"):
             yield from artifacts(trigger, transfers[workflow])
-        return
-    if not preflight or workflow not in (preflight, closed) or trigger["event"] != "pull_request":
+    retire = None
+    if merged and workflow == merged and branch == "main" and trigger["event"] == "push":
+        if trigger["conclusion"] != "success":
+            return
+        # A completed main run frees only the exact PR head merged by this
+        # commit. Unmatched builds expire via the normal two-day retention.
+        prs, = pages(f"commits/{trigger['head_sha']}/pulls")
+        matched = [pr for pr in prs if pr["merged_at"] and pr["merge_commit_sha"] == trigger["head_sha"]
+                   and pr["base"]["ref"] == "main" and (pr["head"]["repo"] or {}).get("id") == repo_id]
+        if len(matched) != 1:
+            return
+        branch = matched[0]["head"]["ref"]
+        retire = matched[0]["head"]["sha"]
+    elif not preflight or workflow not in (preflight, closed) or trigger["event"] != "pull_request":
         return
     query = urlencode(dict(branch=branch, event="pull_request", per_page=100))
     runs = [run for page in pages("actions/runs?" + query) for run in page["workflow_runs"]
@@ -81,9 +93,12 @@ def candidates(trigger, repo_id, owner, transfers, preflight="", closed=""):
             and run["status"] == "completed" and run["head_branch"] == branch
             and (run.get("head_repository") or {}).get("id") == run["repository"]["id"] == repo_id]
     # Query live heads after listing runs so an older completion can't delete a newer push.
-    query = urlencode(dict(head=owner + ":" + branch, state="open", per_page=100))
-    live = {pr["head"]["sha"] for page in pages("pulls?" + query) for pr in page}
+    query = urlencode(dict(head=owner + ":" + branch, state="all" if merged else "open", per_page=100))
+    live = {pr["head"]["sha"] for page in pages("pulls?" + query) for pr in page
+            if not merged or pr["state"] == "open" or (not retire and pr["merged_at"])}
     for run in runs:
+        if retire and run["head_sha"] != retire:
+            continue
         if run["head_sha"] not in live or run["conclusion"] != "success":
             yield from artifacts(run, PREFLIGHT)
 
@@ -101,9 +116,12 @@ def execute(event, env):
             raise ValueError("expected a separate workflow filename for Preflight cleanup")
     if closed and not preflight:
         raise ValueError("closed-workflow requires preflight-workflow")
+    merged = env.get("MERGED_FILE", "")
+    if merged and (not preflight or not WORKFLOW.fullmatch(merged) or merged in (preflight, closed)):
+        raise ValueError("expected a separate main workflow with Preflight cleanup")
     dry_run = env["DRY_RUN"] != "false"
     items = candidates(event["workflow_run"], repo["id"], repo["owner"]["login"],
-                       transfers, preflight, closed)
+                       transfers, preflight, closed, merged)
     count = total = 0
     for identifier, size in items:
         if not dry_run:

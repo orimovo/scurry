@@ -8,6 +8,8 @@ on:
         type: string
       preflight-workflow:
         type: string
+      merged-workflow:
+        type: string
       closed-workflow:
         type: string
       dry-run:
@@ -22,10 +24,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: orimovo/scurry/cleanup@v0.3.0-beta.3
+      - uses: orimovo/scurry/cleanup@v0.3.0-beta.6
         with:
           groups: ${{ inputs.groups }}
           artifacts: ${{ inputs.artifacts }}
           preflight-workflow: ${{ inputs.preflight-workflow }}
+          merged-workflow: ${{ inputs.merged-workflow }}
           closed-workflow: ${{ inputs.closed-workflow }}
           dry-run: ${{ inputs.dry-run }}
