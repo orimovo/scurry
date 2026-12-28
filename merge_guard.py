@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 
 def api(path, *options):
@@ -18,6 +19,13 @@ def check(repo, number, update=False, request=api):
     root = f"repos/{repo}"
     path = f"{root}/pulls/{number}"
 
+    def tip(branch):
+        ref = request(f"{root}/git/ref/heads/{quote(branch, safe='/')}")
+        if (ref["ref"] != "refs/heads/" + branch or ref["object"]["type"] != "commit"
+                or not re.fullmatch("[0-9a-f]{40}", ref["object"]["sha"])):
+            raise ValueError("Unexpected branch ref")
+        return ref["object"]["sha"]
+
     def snapshot():
         pr = request(path)
         base, head = pr["base"], pr["head"]
@@ -26,11 +34,17 @@ def check(repo, number, update=False, request=api):
                 and head["ref"] != "main" and head["repo"]
                 and head["repo"]["id"] == base["repo"]["id"]
                 and base["repo"]["full_name"].lower() == repo.lower()
-                and all(re.fullmatch("[0-9a-f]{40}", side["sha"]) for side in (base, head))):
+                and re.fullmatch("[0-9a-f]{40}", head["sha"])):
             raise ValueError("Expected an open same-repository PR targeting main")
-        return base["sha"], head["sha"], head["ref"], base["repo"]["id"]
+        # PR metadata can retain an earlier base SHA after another PR merges.
+        # Read main last to minimize the window before the caller acts.
+        if tip(head["ref"]) != head["sha"]:
+            return None
+        return tip("main"), head["sha"], head["ref"], base["repo"]["id"]
 
     before = snapshot()
+    if before is None:
+        return 3, "PR head differs from its live branch. Run again."
     base, head, branch, repo_id = before
     comparison = request(f"{root}/compare/{base}...{head}?per_page=1")
     if comparison["base_commit"]["sha"] != base:
