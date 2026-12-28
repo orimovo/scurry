@@ -47,6 +47,26 @@ class Cleanup(unittest.TestCase):
             self.assertEqual(self.collect(run, history, [live], snapshot, [run]), [(14, 50)])
 
 
+    def test_keep_merged_preflight_until_exact_main_success(self):
+        seed = dict(RUN, path=".github/workflows/prebuild.yml", event="pull_request")
+        closed = dict(seed, path=".github/workflows/cancel-closed.yml")
+        main = dict(RUN, head_branch="main", head_sha="merge", event="push")
+        pr = dict(head=dict(sha="rev", ref="topic", repo=dict(id=2)), base=dict(ref="main"),
+                  state="closed", merged_at="timestamp", merge_commit_sha="merge")
+        history = [dict(workflow_runs=[seed, dict(seed, head_sha="different")])]
+        snapshot = [dict(artifacts=[item("scurry-preflight-" + "f"*64 + "-1"), item("release-catalog")])]
+
+        def collect(run, *responses):
+            with patch.object(cleanup, "pages", side_effect=responses):
+                return list(cleanup.candidates(run, 2, "owner", {}, "prebuild.yml", "cancel-closed.yml", "ci.yml"))
+
+        for trigger in (seed, closed):
+            self.assertEqual(collect(trigger, [dict(workflow_runs=[seed])], [[pr]]), [])
+        self.assertEqual(collect(dict(main, conclusion="failure")), [])
+        self.assertEqual(collect(main, [[dict(pr, merge_commit_sha="other")]]), [])
+        self.assertEqual(collect(main, [[pr]], history, [[pr, dict(pr, state="open")]]), [])
+        self.assertEqual(collect(main, [[pr]], history, [[pr]], snapshot, [seed]), [(14, 50)])
+
     def test_only_literal_groups_and_placeholders(self):
         for value in ("ci.yml: *", "ci.yml: test-{anything}", "missing", "../other.yml: hello"):
             with self.assertRaises(ValueError):

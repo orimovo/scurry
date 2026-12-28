@@ -19,6 +19,63 @@ class Hosts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preflight.candidate(event, ref)
 
+    def test_main_requires_opt_in_and_unfiltered_identical_tree(self):
+        def candidate(*values, **changes):
+            settings = dict(MERGED="true", EARLY="true", EXCLUDE="translations", DEFAULT_BRANCH="main")
+            with patch.dict(os.environ, {**settings, **changes}), patch.object(
+                    preflight, "git", side_effect=values):
+                return preflight.candidate("push", "refs/heads/main")
+        self.assertEqual(candidate("base head", "same", "same"), "head")
+        for changes in (dict(MERGED="false"), dict(EARLY="false"), dict(DEFAULT_BRANCH="trunk")):
+            with self.assertRaises(ValueError):
+                candidate(**changes)
+        for parents in ("base", "base head", "base head extra"):
+            with self.assertRaises(ValueError):
+                candidate(parents, "tree", "different")
+
+    def test_merged_pr_can_have_deleted_branch_but_needs_full_provenance(self):
+        synthetic = "a" * 40
+        pr = dict(number=7, state="closed", merged_at="2026-12-28T01:02:03Z", merge_commit_sha="merge",
+                  head=dict(sha="head", ref="topic", repo=dict(id=1)), base=dict(ref="main", repo=dict(id=1)))
+        run = dict(status="completed", conclusion="success", event="pull_request", head_sha="head",
+                   head_branch="topic", repository=dict(id=1), head_repository=dict(id=1), id=2,
+                   path=".github/workflows/prebuild.yml", pull_requests=[], run_attempt=1,
+                   updated_at="2026-12-28T01:01:00Z", display_title="Scurry PR 7 at " + synthetic)
+        merge = dict(sha=synthetic, tree=dict(sha="approved"), parents=[dict(sha="base"), dict(sha="head")])
+        job = dict(id=5, status="completed", conclusion="success", run_id=2, head_sha="head",
+                   runner_name="runner", run_attempt=1, runner_group_id=0, runner_group_name="GitHub Actions")
+        artifact = dict(id=77, name=preflight.runner_key("key-1", "runner"), expired=False, size_in_bytes=32,
+                        workflow_run=dict(id=2, head_sha="head", repository_id=1, head_repository_id=1))
+        metadata = {
+            "actions/runs?event=pull_request&head_sha=head&per_page=50": dict(workflow_runs=[run]),
+            "commits/merge/pulls": [pr],
+            "git/commits/" + synthetic: merge,
+            "actions/runs/2/attempts/1/jobs?per_page=100": dict(total_count=1, jobs=[job]),
+            "actions/runs/2/artifacts?per_page=100": dict(total_count=1, artifacts=[artifact]),
+        }
+        with patch.dict(os.environ, GITHUB_REPOSITORY_ID="1", GITHUB_SHA="merge", EARLY="true"), \
+                patch.object(preflight, "api", side_effect=metadata.__getitem__), \
+                patch.object(preflight, "git", return_value="approved"), \
+                patch.object(preflight, "name", return_value="key-1"), \
+                patch.object(preflight, "check_receipt") as receipt:
+            self.assertEqual(preflight.locate("head", merged=True), artifact)
+            receipt.assert_called_once_with(job, artifact)
+            for obj, changes in [
+                (pr, dict(merged_at=None)), (pr, dict(merge_commit_sha="stale")),
+                (pr["head"], dict(repo=dict(id=9))), (pr["base"], dict(ref="other")),
+                (run, dict(pull_requests=[dict(number=9)])), (pr, dict(number=8)),
+                (run, dict(updated_at="2026-12-28T01:03:00Z")), (run, dict(conclusion="failure")),
+                (run, dict(status="in_progress", conclusion=None)), (run, dict(display_title="bad")),
+                (merge, dict(tree=dict(sha="changed"))), (merge["parents"][1], dict(sha="other")),
+                (job, dict(runner_group_id=4)), (job, dict(run_attempt=2)),
+                (artifact, dict(name="another-key")), (metadata, {"commits/merge/pulls": [pr, pr]}),
+            ]:
+                with self.subTest(changes=changes), patch.dict(obj, changes), self.assertRaises(ValueError):
+                    preflight.locate("head", merged=True)
+            receipt.side_effect = ValueError("missing receipt")
+            with self.assertRaisesRegex(ValueError, "missing receipt"):
+                preflight.locate("head", merged=True)
+
     def test_changed_tree_never_downloads(self):
         with patch.object(preflight, "candidate", return_value="head"), patch.object(
                 preflight, "git", side_effect=["sha", "a", "b"]), patch.object(preflight, "locate") as lookup, patch.dict(

@@ -4,23 +4,24 @@ A GitHub Action that starts test workers while a producer builds, balances work 
 
 ## Use the packaged workflow
 
-Add this to your project's GitHub Actions workflow and commit a config like the one below. The original beta tag remains available.
+Add this to your project's GitHub Actions workflow and commit a config like the one below. The packaged workflow requests `pull-requests: read` for its producer even when merged reuse is off. Include that permission in the calling workflow.
 
 ```yaml
 on: [push, pull_request]
 permissions:
   actions: read
   contents: read
+  pull-requests: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.4
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.6
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.4` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.6` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
@@ -129,7 +130,7 @@ In the consumer, pin the exact source revision you want to run. Replace both pla
 ```yaml
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.4
+    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.6
     with:
       config-file: .scurry.yml
       share-key: linux-24.04-compiler-v3-<complete-input-digest>
@@ -155,7 +156,7 @@ Check out the exact PR head when saving. Cancel superseded runs by PR number.
 The reusable workflow selects the head automatically for saves.
 
 ```yaml
-- uses: orimovo/scurry@v0.3.0-beta.4
+- uses: orimovo/scurry@v0.3.0-beta.6
   with:
     role: producer
     config-file: scurry.yml
@@ -170,7 +171,7 @@ Validate the file format before installing it.
 
 ```yaml
 - id: bundle
-  uses: orimovo/scurry@v0.3.0-beta.4
+  uses: orimovo/scurry@v0.3.0-beta.6
   with:
     role: preflight
     preflight: save
@@ -207,6 +208,46 @@ Seed and require modes retain their original behavior. A hit skips only
 the build. Discovery, scheduling, test execution and coverage checks run
 again. Count PR jobs as well as queue jobs when comparing runner time.
 
+### Opt in to reuse after a direct merge
+
+Use this only for isolated, read-only tests in a repository where all
+same-repository PR authors and build inputs are trusted. A merged PR build
+runs with the consumer's privileges. Keep secrets, writable tokens, release
+artifacts, signing and deployment outside this path. Build from a clean
+checkout without stale PR caches. Scurry cannot infer whether a workflow
+publishes files or has credentials.
+
+In `.github/workflows/prebuild.yml`, set the top-level run name exactly:
+
+```yaml
+run-name: Scurry PR ${{ github.event.pull_request.number }} at ${{ github.sha }}
+```
+
+Save the checked-out PR head with `preflight-early: true` to generate the
+producer receipt. In the main push job, use checkout depth 2 or more, grant
+only `contents: read`, `actions: read`, `pull-requests: read` and specify:
+
+```yaml
+with:
+  role: preflight
+  preflight: restore
+  preflight-merged: true
+  preflight-early: true
+  preflight-path: target/tests.tar.zst
+  preflight-key: ${{ steps.identity.outputs.key }}
+```
+
+Scurry looks up the merged PR for the push to the default branch `main`.
+The PR head must be the merge's second parent. Its Git tree, the synthetic
+merge tree used by the PR workflow and the pushed tree must all match,
+even for excluded paths. The build key must match too. The entire
+same-repository Preflight run must have succeeded before merge, including
+the GitHub-hosted job with the matching upload receipt. The PR branch can
+be deleted. Squashes, rebases, missing metadata and any failed check fall
+back to the usual build path. Use cache mode `off` for an unconditional
+local build on a miss. Cross-repository imports and exports disable this
+option. A hit still runs all tests.
+
 ## Optional cleanup after CI
 
 Add this file as `.github/workflows/cleanup.yml` on your default branch.
@@ -225,7 +266,7 @@ jobs:
   cleanup:
     permissions:
       actions: read
-    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.4
+    uses: orimovo/scurry/.github/workflows/cleanup.yml@v0.3.0-beta.6
     with:
       groups: 'ci.yml: tests'
       dry-run: true
@@ -253,3 +294,7 @@ expiry. After successful cleanup, rerun all jobs together.
   filename. Scurry keeps successful builds for open PR heads and retires
   superseded, failed or closed PR builds on that branch. Normal artifact
   expiry is the fallback. This job never clears Actions caches.
+- For merged reuse, include main CI in `workflows` and set
+  `merged-workflow: ci.yml` alongside `preflight-workflow`. Successful
+  merged builds survive PR closure until the corresponding main workflow
+  succeeds. Failed or skipped main runs leave them to expire.

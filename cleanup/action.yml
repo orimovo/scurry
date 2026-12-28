@@ -7,6 +7,8 @@ inputs:
     description: Additional temporary files by workflow filename
   preflight-workflow:
     description: PR workflow filename for retiring obsolete Preflight artifacts
+  merged-workflow:
+    description: Main CI filename that must finish before deleting merged PR artifacts
   closed-workflow:
     description: PR closure workflow filename
   dry-run:
@@ -20,6 +22,7 @@ runs:
         GROUPS_CONFIG: ${{ inputs.groups }}
         ARTIFACTS_CONFIG: ${{ inputs.artifacts }}
         PREFLIGHT_FILE: ${{ inputs.preflight-workflow }}
+        MERGED_FILE: ${{ inputs.merged-workflow }}
         CLOSED_FILE: ${{ inputs.closed-workflow }}
         DRY_RUN: ${{ inputs.dry-run }}
         GH_TOKEN: ${{ github.token }}

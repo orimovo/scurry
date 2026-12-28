@@ -7,6 +7,9 @@ inputs:
   preflight:
     description: off, save a PR build or restore a verified build in read-only CI
     default: 'off'
+  preflight-merged:
+    description: Restore successful PR builds on exact merges to main in isolated read-only CI
+    default: 'false'
   preflight-early:
     description: Allow a successful hosted job to supply its artifact before the full PR workflow completes
     default: 'false'
@@ -120,6 +123,7 @@ runs:
       shell: bash
       env:
         MODE: ${{ inputs.preflight }}
+        MERGED: ${{ inputs.preflight-merged == 'true' && inputs.export-artifact != 'true' && inputs.reuse-from == '' }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         ROLE: ${{ inputs.role }}
         EARLY: ${{ inputs.preflight-early }}
