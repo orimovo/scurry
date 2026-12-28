@@ -17,6 +17,9 @@ inputs:
     description: Build identity including external inputs, toolchain and flags
   preflight-path:
     description: Workspace-relative file for the standalone preflight role
+  preflight-noninputs:
+    description: Top-level paths outside this build, including on merges to main
+    default: ''
   preflight-exclude:
     description: Optional whitespace-separated literal paths outside the build inputs
   required-name:
@@ -129,6 +132,7 @@ runs:
         EARLY: ${{ inputs.preflight-early }}
         BUILD_KEY: ${{ inputs.preflight-key }}
         FILE: ${{ inputs.preflight-path }}
+        NONINPUTS: ${{ inputs.preflight-noninputs }}
         EXCLUDE: ${{ inputs.preflight-exclude }}
         GH_TOKEN: ${{ inputs.preflight == 'restore' && github.token || '' }}
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I "$GITHUB_ACTION_PATH/preflight.py"
@@ -187,6 +191,7 @@ runs:
         ROLE: producer
         EARLY: ${{ inputs.preflight-early }}
         BUILD_KEY: ${{ inputs.preflight-key }}
+        NONINPUTS: ${{ inputs.preflight-noninputs }}
         EXCLUDE: ${{ inputs.preflight-exclude }}
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I "$GITHUB_ACTION_PATH/preflight.py"
     - id: upload-preflight

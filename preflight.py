@@ -20,8 +20,51 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
+def noninputs():
+    paths = sorted(set(os.environ.get("NONINPUTS", "").split()))
+    for path in paths:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", path) or ".." in path:
+            raise ValueError("invalid top-level noninput")
+    return paths
+
+
+def build_tree(revision):
+    # Git tree IDs cover the entire subtree, including modes. Keep new
+    # roots and hidden files (especially .github) in the comparison.
+    ignored = set(noninputs())
+    entries = subprocess.check_output(["git", "ls-tree", "-z", revision])
+    result = {}
+    for entry in entries.split(b"\0"):
+        if entry:
+            metadata, path = entry.decode("utf-8").split("\t", 1)
+            mode, kind, sha = metadata.split()
+            if path not in ignored:
+                result[path] = (mode, kind, sha)
+    return result
+
+
+def workflow_matches(tree):
+    if tree == git("rev-parse", "HEAD^{tree}"):
+        return True
+    ignored = set(noninputs())
+    if not ignored:
+        return False
+    # The synthetic PR tree may not exist in the shallow main checkout.
+    # Fetch just its root. Never accept a partial or ambiguous response.
+    page = api(f"git/trees/{tree}")
+    if page["sha"] != tree or page["truncated"] is not False:
+        return False
+    entries = {item["path"]: (item["mode"], item["type"], item["sha"])
+               for item in page["tree"]}
+    return (len(entries) == len(page["tree"])
+            and {k: v for k, v in entries.items() if k not in ignored} == build_tree("HEAD"))
+
+
 def fingerprint(revision):
     excluded = sorted(set(os.environ.get("EXCLUDE", "").split()))
+    roots = noninputs()
+    if roots:
+        excluded.extend(roots)
     if not excluded:
         return git("rev-parse", revision + "^{tree}")
     for path in excluded:
@@ -30,10 +73,14 @@ def fingerprint(revision):
     listing = subprocess.check_output(["git", "ls-tree", "-rz", revision])
     prefixes = [path.rstrip("/").encode() for path in excluded]
     digest = hashlib.sha256()
+    if roots:
+        digest.update(json.dumps(["noninputs-v1", roots]).encode() + b"\0")
     for entry in listing.split(b"\0"):
         if entry:
             path = entry.split(b"\t", 1)[1]
             if not any(path == p or path.startswith(p + b"/") for p in prefixes):
+                if roots and entry.startswith(b"120000 "):
+                    raise ValueError("filtered build contains a symlink")
                 digest.update(entry + b"\0")
     return digest.hexdigest()
 
@@ -65,9 +112,11 @@ def candidate(event, ref):
                 and os.environ.get("EARLY") == "true"):
             raise ValueError("merged reuse requires an explicit opt-in and producer receipts")
         _, head = git("show", "-s", "--format=%P", "HEAD").split()
-        # No excluded paths here. Even a merge conflict resolution outside
-        # the configured key requires a fresh build on the default branch.
-        if git("rev-parse", head + "^{tree}") != git("rev-parse", "HEAD^{tree}"):
+        # Legacy EXCLUDE remains queue-only. Main requires separate opt-in.
+        if noninputs():
+            if build_tree(head) != build_tree("HEAD"):
+                raise ValueError("merged inputs changed")
+        elif git("rev-parse", head + "^{tree}") != git("rev-parse", "HEAD^{tree}"):
             raise ValueError("merged tree changed")
         return head
     if event == "push" and ref.startswith("refs/heads/mergify/merge-queue/"):
@@ -124,7 +173,7 @@ def merged_pr(run, head, repo, pulls):
     merge = api("git/commits/" + title[2])
     _, source = merge["parents"]
     if not (merge["sha"] == title[2] and source["sha"] == head
-            and merge["tree"]["sha"] == git("rev-parse", "HEAD^{tree}")):
+            and workflow_matches(merge["tree"]["sha"])):
         raise ValueError("different PR workflow tree")
     return pr
 
@@ -250,7 +299,7 @@ def main():
             restore(path)
         except Exception as error:
             # Only emit fixed diagnostic labels. API errors may contain untrusted text.
-            reasons = {"merged tree changed", "queue inputs changed", "unverified merge",
+            reasons = {"merged inputs changed", "merged tree changed", "queue inputs changed", "unverified merge",
                        "different PR workflow tree", "untrusted or superseded PR build",
                        "missing producer receipt", "wrong or expired artifact"}
             reason = str(error) if type(error) is ValueError and str(error) in reasons else type(error).__name__
