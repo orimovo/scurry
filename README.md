@@ -251,13 +251,29 @@ with:
 Scurry looks up the merged PR for the push to the default branch `main`.
 The PR head must be the merge's second parent. Its Git tree, the synthetic
 merge tree used by the PR workflow and the pushed tree must all match,
-even for excluded paths. The build key must match too. The entire
+even for paths listed in `preflight-exclude`. The build key must match too. The entire
 same-repository Preflight run must have succeeded before merge, including
 the GitHub-hosted job with the matching upload receipt. The PR branch can
 be deleted. Squashes, rebases, missing metadata and any failed check fall
 back to the usual build path. Use cache mode `off` for an unconditional
 local build on a miss. Cross-repository imports and exports disable this
 option. A hit still runs all tests.
+
+### Keep unrelated merges out of a build key
+
+Set `preflight-noninputs: progress site` on both save and restore to ignore
+those top-level names in the PR head, workflow tree and accepted merge.
+Use this only for directories no build step reads, including indirect reads
+by generators, build scripts and configuration. For example, a binary may
+ignore a tests directory only if it embeds no fixtures from there. A test
+archive must include the tests it runs.
+
+The sorted list is part of the key. All other roots remain inputs, including
+new files, hidden paths such as `.github`, modes and nested tree IDs. Only
+literal non-hidden root names are accepted. Included symlinks are unsupported
+with this option. An incomplete workflow tree or different input triggers
+a local build. The default remains exact whole-tree matching on main.
+The option never skips tests or changes release policy.
 
 ### Check for a concurrent merge
 
