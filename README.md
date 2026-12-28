@@ -70,7 +70,7 @@ Keep the producer and every worker in the final required gate. A file
 arriving does not mean the producer has finished all its checks.
 
 ```yaml
-- uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.5
+- uses: orimovo/scurry/wait-artifacts@v0.3.0-beta.9
   with:
     names: |
       cli-${{ github.run_attempt }}
@@ -86,6 +86,7 @@ arriving does not mean the producer has finished all its checks.
 Waits cover exact, unexpired names in the current run. Use attempt-specific
 names for a full rerun. If partial reruns need immutable same-run inputs
 with stable names, set `producers` to their job display names, one per line.
+On the first attempt, files can arrive while producers are still testing. After 30 seconds the worker also checks for failed producers at most once every 45 seconds and stops if one failed.
 On retries the latest matching jobs must succeed first. Multiple live artifacts with the same requested name fail closed. By default the polling interval grows from 6 to 12 seconds during the first three minutes, then up to 45 seconds on longer builds. The action reports elapsed wait time and poll count. Keep publication
 jobs downstream of every validation gate. A timeout fails the step unless
 the caller explicitly provides a fallback.
