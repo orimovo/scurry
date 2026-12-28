@@ -2,6 +2,16 @@
 
 A GitHub Action that starts test workers while a producer builds, balances work by recorded duration and verifies every assigned result. Runs on standard GitHub-hosted Ubuntu runners without an external scheduler. No Scurry installation required.
 
+## Release tags
+
+Use `orimovo/scurry@latest` for automatic updates. This tag follows the
+most recently published numbered beta or stable GitHub release, including
+a beta published after a stable release. Drafts and tag pushes alone do
+not move it. The same tag works on subactions and reusable workflows.
+Use a numbered tag such as `v0.3.0-beta.7` for rollback or a full commit
+SHA for immutable or privileged workflows. If publishing with the repository
+GITHUB_TOKEN, also dispatch Update latest from main after publication.
+
 ## Use the packaged workflow
 
 Add this to your project's GitHub Actions workflow and commit a config like the one below. The packaged workflow requests `pull-requests: read` for its producer even when merged reuse is off. Include that permission in the calling workflow.
@@ -14,14 +24,14 @@ permissions:
   pull-requests: read
 jobs:
   test:
-    uses: orimovo/scurry/.github/workflows/run.yml@v0.3.0-beta.7
+    uses: orimovo/scurry/.github/workflows/run.yml@latest
     with:
       config-file: scurry.yml
 ```
 
 Alternatively, replace the config-file input with `config: |` and indent the same YAML underneath. The packaged workflow reads the worker count in a small initial job. Then the producer and workers start together. For the fastest startup define your own static matrix and use the composite action directly.
 
-See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@v0.3.0-beta.7` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
+See [the runnable example](.github/workflows/test.yml) for a two-worker smoke test. Replace `uses: ./` with `uses: orimovo/scurry@latest` in your project. Grant the workflow `contents: read` and `actions: read`. Check out the same candidate in every job. Give each suite a distinct group.
 
 ## Configure once
 
