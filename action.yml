@@ -39,6 +39,9 @@ inputs:
   timeout:
     description: Maximum seconds to wait for the producer
     default: '600'
+  fast-start:
+    description: Also check at 10 and 20 seconds when the interval is at least 30 seconds
+    default: 'false'
   interval:
     description: Seconds between artifact checks
     default: '10'
@@ -287,6 +290,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        FAST_START: ${{ inputs.fast-start }}
         INTERVAL: ${{ inputs.interval }}
         TIMEOUT: ${{ inputs.timeout }}
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" wait
