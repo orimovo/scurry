@@ -273,6 +273,14 @@ expire after two days. Each contains one regular file of at most 1 GiB.
 Trust all same-repo PR authors and their workflows. Never consume these
 outputs in privileged jobs, signing or releases.
 
+Once Scurry verifies the producer, the archive download has a 45-second
+budget. For archives up to 32 MiB, the first request gets up to 15 seconds.
+A timeout or failed transfer can retry once with the remaining time, using
+the same artifact ID and a fresh file. Larger downloads keep one 45-second
+request. A wrong size or digest, malformed archive or failed provenance check
+goes straight to the local build. Timeout messages distinguish metadata,
+producer receipts and the archive transfer.
+
 For early reuse set `preflight-early: true` on both save and restore. Use this
 only for independent builds on trusted GitHub-hosted runners. A successful
 job in a still-running PR workflow can supply its own artifact. Scurry checks

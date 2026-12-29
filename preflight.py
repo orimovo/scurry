@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import quote
 import zipfile
 
@@ -150,8 +151,12 @@ def successful_jobs(run, key):
 
 def check_receipt(job, artifact):
     url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/jobs/{int(job['id'])}/logs"
-    log = subprocess.check_output(["gh", "api", "--hostname", "github.com", "--allow-escape-sequences", url],
-                                  timeout=10, stderr=subprocess.DEVNULL)
+    try:
+        log = subprocess.check_output(["gh", "api", "--hostname", "github.com", "--allow-escape-sequences", url],
+                                      timeout=10, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        print("Preflight producer receipt timed out.", file=sys.stderr)
+        raise
     receipt = f"Scurry uploaded artifact {int(artifact['id'])}".encode()
     if not re.search(rb"(?m)^\d{4}-\d{2}-\d{2}T[0-9:.]+Z " + receipt + rb"\r?$", log):
         raise ValueError("missing producer receipt")
@@ -247,6 +252,31 @@ def unpack(path, item, destination):
             shutil.copyfileobj(src, out)
 
 
+def download(folder, item):
+    # Resolve provenance once. A second GET may only request the same artifact.
+    url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{item['id']}/zip"
+    cmd = ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences", url]
+    deadline = time.monotonic() + 45
+    small = item["size_in_bytes"] <= 32 * 1024 ** 2
+    for attempt in range(2):
+        path = folder / f"artifact-{attempt}.zip"
+        with path.open("xb") as out:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("Preflight archive timed out.", file=sys.stderr)
+                raise TimeoutError
+            limit = min(15, remaining) if small and not attempt else remaining
+            try:
+                subprocess.run(cmd, stdout=out, stderr=subprocess.DEVNULL, timeout=limit, check=True)
+                return path
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                reason = "timed out" if isinstance(error, subprocess.TimeoutExpired) else "transfer failed"
+                print(f"Preflight archive {reason}.", file=sys.stderr)
+                if attempt or not small or time.monotonic() >= deadline:
+                    raise
+                print("Retrying the Preflight archive once.", file=sys.stderr)
+
+
 def restore(destination):
     head = candidate(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"])
     if git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"] or fingerprint(head) != fingerprint("HEAD"):
@@ -254,11 +284,7 @@ def restore(destination):
     item = locate(head, merged=os.environ["GITHUB_REF"] == "refs/heads/main")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
-        path = Path(tmp) / "artifact.zip"
-        url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{item['id']}/zip"
-        with path.open("xb") as out:
-            subprocess.run(["gh", "api", "--hostname", "github.com", "--allow-escape-sequences", url],
-                           stdout=out, stderr=subprocess.DEVNULL, timeout=45, check=True)
+        path = download(Path(tmp), item)
         payload = path.with_name("payload")
         unpack(path, item, payload)
         payload.replace(destination)
