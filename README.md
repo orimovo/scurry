@@ -132,6 +132,27 @@ producer's plan and need no change. A nonempty input overrides the configured
 hyphens. Leave it empty to keep the suite's usual settings. The override
 rejects an explicit `history` file to prevent mixing timings from another mode.
 
+When the verifier and producer use different operating systems, opt in to a
+shared timing cache. For example, a macOS package suite verified on Linux
+can set these fields in its config file or inline config.
+
+```yaml
+history-key: mac-packages
+history-platform: macOS-ARM64
+```
+
+Choose the platform that runs the tests. Supported values are `macOS-ARM64`,
+`macOS-X64`, `Linux-ARM64` and `Linux-X64`. Both cache endpoints must run on
+Linux or macOS with compatible compression. The reusable workflow also
+accepts `history-platform`. When using the action input directly, set the
+same value on both `producer` and `verify`. A nonempty input overrides the
+configured platform. Leave it unset to keep each runner's existing history.
+
+This changes only the timing cache. Both ends reserve an otherwise absent
+`.scurry-history.json` in the workspace during transfer so the cache path
+matches across runner images. The first run can start cold. Runnable archives,
+tools and Preflight keep their own keys and checks.
+
 The verifier saves a new immutable snapshot only after exact coverage passes. Pull requests can read permitted history but do not publish timing snapshots. GitHub cache visibility applies across branches. Concurrent runs can start with the same history and the latest saved snapshot wins. History is a scheduling hint. An empty cache falls back to the optional history file, then to balanced counts. Changing source invalidates the runnable archive when keyed correctly, while durations remain useful.
 
 The nextest adapter starts longer tests first using a lower-priority tool config. Repository overrides take precedence. To account for tests that occupy an entire worker, provide `slots` and an `exclusive` list of exact IDs already marked exclusive by your test engine. This changes the expected cost only. Use `prioritize: false` to compare with native scheduling.
