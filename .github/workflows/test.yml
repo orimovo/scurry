@@ -56,6 +56,7 @@ jobs:
         with:
           role: producer
           history-key: command-smoke
+          history-platform: macOS-ARM64
           config: ${{ env.EXAMPLE }}
   workers:
     runs-on: ubuntu-24.04
@@ -81,7 +82,29 @@ jobs:
         with:
           role: verify
           history-key: command-smoke
+          history-platform: macOS-ARM64
           config: ${{ env.EXAMPLE }}
+  portable-history:
+    # PRs never save timing histories. Check the exact verified cache on main.
+    if: github.event_name == 'push'
+    needs: verify
+    runs-on: macos-15
+    steps:
+      - *checkout
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .scurry-history.json
+          key: scurry-history-v1-macOS-ARM64-command-smoke:${{ github.run_id }}-${{ github.run_attempt }}-tests
+          fail-on-cache-miss: true
+      - name: Check the Linux verifier's three timing samples on Apple Silicon
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import history
+          data = history.samples(Path(".scurry-history.json"))
+          assert {key: times[-1] for key, times in data.items()} == dict.fromkeys("abc", 0.1)
+          PY
+
   windows-preflight:
     runs-on: windows-2022
     steps:
