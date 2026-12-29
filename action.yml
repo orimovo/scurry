@@ -139,7 +139,20 @@ runs:
     - if: steps.shared.outputs.hit == 'true'
       shell: bash
       run: mv "$RUNNER_TEMP/scurry-import/bundle/tests.tar.zst" "$RUNNER_TEMP/scurry/bundle/tests.tar.zst"
-    - if: inputs.role == 'required'
+    # Retry the upload alone. Keep artifacts immutable, so a name conflict
+    # (including a lost response after a successful upload) still fails.
+    - id: upload-required
+      if: inputs.role == 'required'
+      continue-on-error: true
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.setup.outputs.name }}
+        path: ${{ runner.temp }}/scurry/package
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - id: retry-upload-required
+      if: steps.upload-required.outcome == 'failure'
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
       with:
         name: ${{ steps.setup.outputs.name }}
@@ -196,6 +209,7 @@ runs:
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I "$GITHUB_ACTION_PATH/preflight.py"
     - id: upload-preflight
       if: steps.seed.outputs.name != '' || steps.preflight.outputs.name != ''
+      continue-on-error: true
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
       with:
         name: ${{ steps.seed.outputs.name || steps.preflight.outputs.name }}
@@ -203,11 +217,22 @@ runs:
         if-no-files-found: error
         retention-days: 2
         compression-level: 0
-    - if: inputs.preflight-early == 'true' && steps.upload-preflight.outputs.artifact-id != ''
+    - id: retry-upload-preflight
+      if: steps.upload-preflight.outcome == 'failure'
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.seed.outputs.name || steps.preflight.outputs.name }}
+        path: ${{ runner.temp }}/${{ steps.seed.outputs.name || steps.preflight.outputs.name }}/payload
+        if-no-files-found: error
+        retention-days: 2
+        compression-level: 0
+    - if: inputs.preflight-early == 'true' && (steps.upload-preflight.outcome == 'success' || steps.retry-upload-preflight.outcome == 'success')
       shell: bash
       env:
-        RECEIPT: ${{ steps.upload-preflight.outputs.artifact-id }}
-      run: echo "Scurry uploaded artifact $RECEIPT"
+        RECEIPT: ${{ steps.upload-preflight.outcome == 'success' && steps.upload-preflight.outputs.artifact-id || steps.retry-upload-preflight.outputs.artifact-id }}
+      run: |
+        [[ "$RECEIPT" =~ ^[1-9][0-9]*$ ]] || exit 1
+        echo "Scurry uploaded artifact $RECEIPT"
     - id: export
       if: inputs.role == 'producer' && github.event_name == 'push' && github.ref_type == 'branch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.export-artifact == 'true' && inputs.reuse-from == ''
       shell: bash
@@ -224,6 +249,16 @@ runs:
         compression-level: 0
     - id: publish
       if: inputs.role == 'producer'
+      continue-on-error: true
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.setup.outputs.name }}
+        path: ${{ runner.temp }}/scurry/bundle
+        retention-days: 1
+        compression-level: 0
+        if-no-files-found: error
+    - id: retry-publish
+      if: steps.publish.outcome == 'failure'
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
       with:
         name: ${{ steps.setup.outputs.name }}
@@ -232,7 +267,7 @@ runs:
         compression-level: 0
         if-no-files-found: error
     # A worker already waiting for this exact name must also wake on build failure.
-    - if: failure() && (inputs.role == 'producer' || inputs.role == 'required') && steps.publish.outcome != 'success' && steps.setup.outputs.name != ''
+    - if: failure() && (inputs.role == 'producer' || inputs.role == 'required') && steps.publish.outcome != 'success' && steps.retry-publish.outcome != 'success' && steps.setup.outputs.name != ''
       id: notify
       shell: bash
       run: echo "Producer failed before publishing tests. See the producer log." > "$RUNNER_TEMP/producer-failed.txt"
@@ -263,7 +298,17 @@ runs:
     - if: inputs.role == 'worker'
       shell: bash
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" run
-    - if: inputs.role == 'worker'
+    - id: upload-result
+      if: inputs.role == 'worker'
+      continue-on-error: true
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.setup.outputs.name }}-result-${{ steps.setup.outputs.index }}
+        path: ${{ runner.temp }}/scurry/${{ steps.setup.outputs.index }}.json
+        retention-days: 1
+        if-no-files-found: error
+    - id: retry-upload-result
+      if: steps.upload-result.outcome == 'failure'
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
       with:
         name: ${{ steps.setup.outputs.name }}-result-${{ steps.setup.outputs.index }}

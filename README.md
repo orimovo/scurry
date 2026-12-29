@@ -60,6 +60,13 @@ The packaged workflow handles these steps automatically. For a static matrix, fo
 2. Start a sibling matrix with `role: worker` and `index: ${{ matrix.index }}` for indices 0 through 3. No dependency on the producer. Workers prepare, wait for the run's bundle and execute their exact selections. Allow enough concurrent jobs for the producer. Polling defaults to 10 seconds for up to 600 seconds and consumes GitHub API quota.
 3. Start `role: verify` after both jobs. Require all three jobs to pass. The verifier rejects incomplete and duplicate assignments and unexpected results. The timings artifact is a JSON map of successful test IDs to seconds. Save it as the optional history file for a future run. Without history Scurry balances by count. Re-run all jobs together.
 
+If a required input, Preflight payload, producer bundle or worker result
+fails to upload, Scurry retries just that upload once. GitHub supplies the
+step outcome without an error category, so persistent errors also get one
+retry. Both attempts use the same immutable name. A collision or a second
+failure stops the job. Early Preflight reuse still requires the successful
+upload's numeric artifact ID in the producer log.
+
 For other languages set `adapter: command`. Build writes a payload to `$SCURRY_ARCHIVE`. The discover command writes a JSON object keyed by unique active test ID to `$SCURRY_INVENTORY`. Execute reads the array at `$SCURRY_PLAN` indexed by `$SCURRY_INDEX`, runs those tests, exits nonzero on failure and writes a JSON map of successful IDs to seconds to `$SCURRY_RESULT`. See the smoke workflow.
 
 ## Start a worker before its inputs arrive
