@@ -34,6 +34,9 @@ on:
       group:
         type: string
         default: tests
+      history-key:
+        type: string
+        description: Override the timing history key on the producer and verifier
       workers:
         type: string
         description: Optional worker count override
@@ -101,6 +104,7 @@ jobs:
       - uses: orimovo/scurry@latest
         with:
           role: producer
+          history-key: ${{ inputs.history-key }}
           preflight: ${{ inputs.preflight }}
           preflight-merged: ${{ inputs.preflight-merged }}
           preflight-early: ${{ inputs.preflight-early }}
@@ -148,6 +152,7 @@ jobs:
       - uses: orimovo/scurry@latest
         with:
           role: verify
+          history-key: ${{ inputs.history-key }}
           config: ${{ inputs.config }}
           config-file: ${{ inputs.config-file }}
           group: ${{ inputs.group }}

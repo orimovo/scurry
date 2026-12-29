@@ -124,6 +124,14 @@ slots: 4
 prioritize: true
 ```
 
+If two execution modes have different timings, pass an input such as
+`history-key: suite-batched` to the reusable workflow. When using the action
+directly, pass the same key to both `producer` and `verify`. Workers use the
+producer's plan and need no change. A nonempty input overrides the configured
+`history-key`. It accepts 1–100 ASCII letters, digits, underscores, dots or
+hyphens. Leave it empty to keep the suite's usual settings. The override
+rejects an explicit `history` file to prevent mixing timings from another mode.
+
 The verifier saves a new immutable snapshot only after exact coverage passes. Pull requests can read permitted history but do not publish timing snapshots. GitHub cache visibility applies across branches. Concurrent runs can start with the same history and the latest saved snapshot wins. History is a scheduling hint. An empty cache falls back to the optional history file, then to balanced counts. Changing source invalidates the runnable archive when keyed correctly, while durations remain useful.
 
 The nextest adapter starts longer tests first using a lower-priority tool config. Repository overrides take precedence. To account for tests that occupy an entire worker, provide `slots` and an `exclusive` list of exact IDs already marked exclusive by your test engine. This changes the expected cost only. Use `prioritize: false` to compare with native scheduling.

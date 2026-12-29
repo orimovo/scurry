@@ -13,7 +13,12 @@ import required
 from wait_artifacts import PollSchedule
 
 
-def config(inline, filename):
+def check_history_key(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", value):
+        raise ValueError("history-key must be a stable suite identifier")
+
+
+def config(inline, filename, history_key=""):
     if bool(inline.strip()) == bool(filename):
         raise ValueError("provide either config or config-file")
     source = Path(filename).read_text() if filename else inline
@@ -45,8 +50,7 @@ puts JSON.generate(YAML.safe_load(src))
             if type(value) is not bool:
                 raise ValueError("build-needs-inputs must be boolean")
         elif key == "history-key":
-            if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", value):
-                raise ValueError("history-key must be a stable suite identifier")
+            check_history_key(value)
         elif key == "statistic":
             if value not in ("mean", "median"):
                 raise ValueError("statistic must be mean or median")
@@ -67,6 +71,11 @@ puts JSON.generate(YAML.safe_load(src))
                 raise ValueError("workers must be an integer between 1 and 256")
         elif not isinstance(value, str) or not value.strip():
             raise ValueError(f"invalid {key}")
+    if history_key != "":
+        check_history_key(history_key)
+        if "history" in data:
+            raise ValueError("a history-key override cannot use a static history file")
+        data["history-key"] = history_key
     if data.get("strategy", "duration") not in ("duration", "count"):
         raise ValueError("unknown strategy")
     if data.get("adapter", "nextest") not in ("nextest", "command"):
@@ -125,7 +134,7 @@ def main():
         print("Bundle available", time.time())
         return
     if op == "setup":
-        cfg = config(os.environ["INLINE"], os.environ["FILE"])
+        cfg = config(os.environ["INLINE"], os.environ["FILE"], os.environ.get("HISTORY_KEY", ""))
         group = os.environ["GROUP"]
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", group):
             raise ValueError("invalid group")

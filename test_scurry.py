@@ -22,6 +22,29 @@ class Configuration(unittest.TestCase):
                 self.assertEqual(scurry.config(text, ""), expected)
                 self.assertEqual(scurry.config("", path), expected)
 
+    def test_history_override_keeps_file_defaults_and_validates_both_keys(self):
+        cfg = {"history-key": "base", "workers": 2}
+        inline = json.dumps(cfg)
+        self.assertEqual(scurry.config(inline, "", ""), cfg)
+        self.assertEqual(scurry.config("{}", "", "suite-batch"), {"history-key": "suite-batch"})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config"
+            path.write_text(inline)
+            self.assertEqual(scurry.config("", path, "suite.v2_batch-1"),
+                             {"history-key": "suite.v2_batch-1", "workers": 2})
+        for invalid in ("other:key", "foo\nworkers=10", " ", "x" * 101, "test/a", 1):
+            with self.subTest(key=invalid):
+                with self.assertRaisesRegex(ValueError, "history-key"):
+                    scurry.config(inline, "", invalid)
+                with self.assertRaisesRegex(ValueError, "history-key"):
+                    scurry.config(json.dumps({"history-key": invalid}), "", "override")
+
+    def test_history_override_refuses_a_static_snapshot(self):
+        cfg = {"history": "timings.json", "history-key": "existing"}
+        self.assertEqual(scurry.config(json.dumps(cfg), ""), cfg)
+        with self.assertRaisesRegex(ValueError, "history"):
+            scurry.config(json.dumps(cfg), "", "other")
+
     def test_one_source_and_strict_options(self):
         for inline, file in [("", ""), ("{}", "cfg"), ('{"workers":1,"workers":2}', ""),
                              ('{"workers":false}', ""), ('{"workers":257}', ""),
@@ -111,6 +134,7 @@ PYTHON""",
                 folder = base / f"{role}-{index}"
                 folder.mkdir(exist_ok=True)
                 env = dict(os.environ, RUNNER_TEMP=str(folder), INLINE=json.dumps(config),
+                           HISTORY_KEY="suite-batched" if role in ("producer", "verify") else "",
                            FILE="", GROUP="unit", GITHUB_RUN_ATTEMPT="2", ROLE=role,
                            WORKERS="", INDEX=str(index), TIMEOUT="30", INTERVAL="5",
                            GITHUB_OUTPUT=str(folder / "outputs"),
@@ -128,6 +152,8 @@ PYTHON""",
             step("producer", "plan")
             verifier = step("verify", "setup")
             self.assertFalse((verifier.parent / "ready").exists())
+            for active in (producer, verifier):
+                self.assertIn("history=suite-batched\n", (active.parent / "outputs").read_text())
             results = verifier / "results"
             results.mkdir()
             for destination in [*workers, verifier]:
@@ -140,6 +166,8 @@ PYTHON""",
             step("verify", "verify")
             self.assertEqual(json.loads((verifier / "timings.json").read_text()),
                              {"alpha": 0.5, "beta": 0.5})
+            self.assertEqual(json.loads((verifier / "history.json").read_text()),
+                             {"alpha": [0.5], "beta": [0.5]})
             self.assertIn("Verified 2", (verifier.parent / "summary").read_text())
 
 

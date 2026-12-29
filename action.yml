@@ -31,6 +31,9 @@ inputs:
   group:
     description: Unique suite name within this run
     default: tests
+  history-key:
+    description: Override the timing history key on the producer and verifier
+    default: ''
   workers:
     description: Override the configured number of workers
   index:
@@ -103,6 +106,7 @@ runs:
         REQUIRED_NAME: ${{ inputs.required-name }}
         INLINE: ${{ inputs.config }}
         FILE: ${{ inputs.config-file }}
+        HISTORY_KEY: ${{ inputs.history-key }}
         ROLE: ${{ inputs.role }}
         GROUP: ${{ inputs.group }}
         WORKERS: ${{ inputs.workers }}
