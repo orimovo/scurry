@@ -55,6 +55,7 @@ jobs:
       - uses: ./
         with:
           role: producer
+          history-key: command-smoke
           config: ${{ env.EXAMPLE }}
   workers:
     runs-on: ubuntu-24.04
@@ -79,6 +80,7 @@ jobs:
       - uses: ./
         with:
           role: verify
+          history-key: command-smoke
           config: ${{ env.EXAMPLE }}
   windows-preflight:
     runs-on: windows-2022
