@@ -345,21 +345,37 @@ with:
   preflight-key: ${{ steps.identity.outputs.key }}
 ```
 
-Scurry looks up the merged PR for the push to the default branch `main`.
-The PR head must be the merge's second parent. Its Git tree, the synthetic
-merge tree used by the PR workflow and the pushed tree must all match,
-even for paths listed in `preflight-exclude`. The build key must match too. The entire
-same-repository Preflight run must have succeeded before merge, including
-the GitHub-hosted job with the matching upload receipt. The PR branch can
-be deleted. Squashes, rebases, missing metadata and any failed check fall
-back to the usual build path. Use cache mode `off` for an unconditional
-local build on a miss. Cross-repository imports and exports disable this
-option. A hit still runs all tests.
+Scurry requires exactly one merged PR for the push to the default branch
+`main`. The PR branch can be deleted. In a two-parent merge the second
+parent must be the PR head. Its Git tree, the synthetic merge tree used by
+the PR workflow and the pushed tree must match. Only `preflight-noninputs`
+can relax this check for two-parent merges.
+
+Single-parent pushes still build locally by default. To include exact
+squashes, add `preflight-single-parent: true` to the restore inputs above.
+This also requires `preflight-merged: true` and `preflight-early: true`.
+The push must advance main by one commit without force.
+Scurry checks GitHub's PR and commit records. The PR must have closed and
+merged at the pushed commit. The previous main commit must be the pushed
+commit's only parent, the PR base and the synthetic merge's first parent.
+The synthetic merge's second parent must be the PR head. All three trees
+must match in full, including paths listed in `preflight-noninputs` and
+`preflight-exclude`. A single-commit rebase with identical evidence has
+the same rules. Scurry never guesses from a commit message or fetches
+the PR branch into the checkout.
+
+Both paths require the same build key and a successful same-repository
+Preflight run before merge, including a GitHub-hosted job with the matching
+upload receipt. Missing or conflicting evidence triggers the usual build
+path. Use cache mode `off` for an unconditional local build on a miss.
+Cross-repository imports and exports disable this option. A hit still runs
+all tests.
 
 ### Keep unrelated merges out of a build key
 
 Set `preflight-noninputs: progress site` on both save and restore to ignore
-those top-level names in the PR head, workflow tree and accepted merge.
+those top-level names in the PR head, workflow tree and accepted two-parent
+merge. Single-parent pushes still require identical whole trees.
 Use this only for directories no build step reads, including indirect reads
 by generators, build scripts and configuration. For example, a binary may
 ignore a tests directory only if it embeds no fixtures from there. A test

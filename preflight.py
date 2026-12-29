@@ -1,5 +1,6 @@
 """Move one opaque build product from a same-repository PR to read-only CI."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 from urllib.parse import quote
 import zipfile
 
@@ -107,12 +109,21 @@ def api(path):
     return json.loads(data)
 
 
+class SingleParent(NamedTuple):
+    base: str
+
+
 def candidate(event, ref):
     if event == "push" and ref == "refs/heads/main":
         if not (os.environ.get("MERGED") == "true" and os.environ["DEFAULT_BRANCH"] == "main"
                 and os.environ.get("EARLY") == "true"):
             raise ValueError("merged reuse requires an explicit opt-in and producer receipts")
-        _, head = git("show", "-s", "--format=%P", "HEAD").split()
+        parents = git("show", "-s", "--format=%P", "HEAD").split()
+        if len(parents) == 1:
+            if os.environ.get("SINGLE_PARENT") != "true" or not re.fullmatch(r"[0-9a-f]{40}", parents[0]):
+                raise ValueError("unverified merge")
+            return SingleParent(parents[0])
+        _, head = parents
         # Legacy EXCLUDE remains queue-only. Main requires separate opt-in.
         if noninputs():
             if build_tree(head) != build_tree("HEAD"):
@@ -162,7 +173,7 @@ def check_receipt(job, artifact):
         raise ValueError("missing producer receipt")
 
 
-def merged_pr(run, head, repo, pulls):
+def merged_pr(run, head, repo, pulls, *, single=None):
     # GitHub clears workflow_runs.pull_requests after branch deletion. Bind
     # the run to the actual merge via the PR, then check the synthetic merge
     # used by pull_request against the complete accepted source tree.
@@ -176,9 +187,13 @@ def merged_pr(run, head, repo, pulls):
             and all(p["number"] == pr["number"] for p in run["pull_requests"])):
         raise ValueError("unverified merge")
     merge = api("git/commits/" + title[2])
-    _, source = merge["parents"]
-    if not (merge["sha"] == title[2] and source["sha"] == head
-            and workflow_matches(merge["tree"]["sha"])):
+    base, source = merge["parents"]
+    if merge["sha"] != title[2] or source["sha"] != head:
+        raise ValueError("different PR workflow tree")
+    if single:
+        if base["sha"] != single.base or merge["tree"]["sha"] != git("rev-parse", "HEAD^{tree}"):
+            raise ValueError("different PR workflow tree")
+    elif not workflow_matches(merge["tree"]["sha"]):
         raise ValueError("different PR workflow tree")
     return pr
 
@@ -186,6 +201,42 @@ def merged_pr(run, head, repo, pulls):
 def prebuild_run(head):
     runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=50")["workflow_runs"]
     return next(r for r in runs if r["path"] == ".github/workflows/prebuild.yml")
+
+
+def locate_single(single):
+    # A squash has no second parent. Bind the only associated PR to this
+    # exact one-commit push before using its head in any API request.
+    sha = os.environ["GITHUB_SHA"]
+    repo = int(os.environ["GITHUB_REPOSITORY_ID"])
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    if not (event["ref"] == "refs/heads/main" and event["after"] == sha
+            and event["before"] == single.base and event["forced"] is False
+            and event["created"] is False and event["deleted"] is False
+            and event["repository"]["id"] == repo and event["repository"]["default_branch"] == "main"):
+        raise ValueError("unverified merge")
+    pr, = api(f"commits/{sha}/pulls")
+    head = pr["head"]["sha"]
+    if not (pr["state"] == "closed" and pr["merged_at"] == pr["closed_at"]
+            and pr["merge_commit_sha"] == sha and pr["base"]["sha"] == single.base
+            and pr["base"]["ref"] == "main" and pr["head"]["ref"] and pr["head"]["ref"] != "main"
+            and pr["base"]["repo"]["id"] == pr["head"]["repo"]["id"] == repo
+            and re.fullmatch(r"[0-9a-f]{40}", head) and head not in (sha, single.base)):
+        raise ValueError("unverified merge")
+    merged = datetime.strptime(pr["merged_at"], "%Y-%m-%dT%H:%M:%SZ")
+    # The PR commit need not exist locally. Compare whole trees here and
+    # in merged_pr, regardless of any configured noninputs or exclusions.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        source = pool.submit(api, "git/commits/" + head)
+        run = prebuild_run(head)
+        commit = source.result()
+    if commit["sha"] != head or commit["tree"]["sha"] != git("rev-parse", "HEAD^{tree}"):
+        raise ValueError("merged tree changed")
+    if not isinstance(run["pull_requests"], list) or len(run["pull_requests"]) > 1:
+        raise ValueError("unverified merge")
+    if datetime.strptime(run["updated_at"], "%Y-%m-%dT%H:%M:%SZ") > merged:
+        raise ValueError("unverified merge")
+    merged_pr(run, head, repo, [pr], single=single)
+    return head, verified_artifact(head, repo, run, pr, merged=True)
 
 
 def locate(head, merged=False):
@@ -199,6 +250,10 @@ def locate(head, merged=False):
     else:
         run = prebuild_run(head)
         pr, = run["pull_requests"]
+    return verified_artifact(head, repo, run, pr, merged)
+
+
+def verified_artifact(head, repo, run, pr, merged):
     early = os.environ.get("EARLY") == "true"
     running = early and not merged and run["status"] == "in_progress" and run["conclusion"] is None
     if not ((running or (run["status"] == "completed" and run["conclusion"] == "success"))
@@ -279,9 +334,14 @@ def download(folder, item):
 
 def restore(destination):
     head = candidate(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"])
-    if git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"] or fingerprint(head) != fingerprint("HEAD"):
+    if git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"]:
         raise ValueError("queue inputs changed")
-    item = locate(head, merged=os.environ["GITHUB_REF"] == "refs/heads/main")
+    if isinstance(head, SingleParent):
+        head, item = locate_single(head)
+    else:
+        if fingerprint(head) != fingerprint("HEAD"):
+            raise ValueError("queue inputs changed")
+        item = locate(head, merged=os.environ["GITHUB_REF"] == "refs/heads/main")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         path = download(Path(tmp), item)

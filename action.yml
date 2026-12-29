@@ -10,6 +10,9 @@ inputs:
   preflight-merged:
     description: Restore successful PR builds on exact merges to main in isolated read-only CI
     default: 'false'
+  preflight-single-parent:
+    description: Also allow exact single-parent pushes to main with preflight-merged and preflight-early
+    default: 'false'
   preflight-early:
     description: Allow a successful hosted job to supply its artifact before the full PR workflow completes
     default: 'false'
@@ -18,7 +21,7 @@ inputs:
   preflight-path:
     description: Workspace-relative file for the standalone preflight role
   preflight-noninputs:
-    description: Top-level paths outside this build, including on merges to main
+    description: Top-level paths outside this build, including on two-parent merges to main
     default: ''
   preflight-exclude:
     description: Optional whitespace-separated literal paths outside the build inputs
@@ -138,6 +141,7 @@ runs:
       env:
         MODE: ${{ inputs.preflight }}
         MERGED: ${{ inputs.preflight-merged == 'true' && inputs.export-artifact != 'true' && inputs.reuse-from == '' }}
+        SINGLE_PARENT: ${{ inputs.preflight-single-parent }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         ROLE: ${{ inputs.role }}
         EARLY: ${{ inputs.preflight-early }}
