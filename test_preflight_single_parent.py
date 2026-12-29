@@ -119,6 +119,18 @@ class SingleParent(unittest.TestCase):
         self.restore(success=True)
         self.receipt.assert_called_once_with(self.job, self.artifact)
 
+    def test_retained_branch_requires_matching_head_and_base(self):
+        for side in ("head", "base"):
+            for field, value in (("sha", "c" * 40), ("ref", "other"), ("repo", dict(id=13))):
+                with self.subTest(side=side, field=field):
+                    ref = {**self.pr[side], field: value}
+                    self.run["pull_requests"] = [{**self.pr, side: ref}]
+                    self.restore()
+        self.run["pull_requests"] = [dict(number=self.pr["number"])]
+        self.restore()
+        self.receipt.assert_not_called()
+        self.download.assert_not_called()
+
     def test_optional_feature_and_push_evidence_are_required_before_lookup(self):
         for field, value in (("SINGLE_PARENT", None), ("SINGLE_PARENT", "false"),
                              ("MERGED", None), ("MERGED", "false"), ("EARLY", "false"),

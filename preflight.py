@@ -233,6 +233,13 @@ def locate_single(single):
         raise ValueError("merged tree changed")
     if not isinstance(run["pull_requests"], list) or len(run["pull_requests"]) > 1:
         raise ValueError("unverified merge")
+    if run["pull_requests"]:
+        linked = run["pull_requests"][0]
+        for side in ("head", "base"):
+            actual, expected = linked[side], pr[side]
+            if not (actual["sha"] == expected["sha"] and actual["ref"] == expected["ref"]
+                    and actual["repo"]["id"] == repo):
+                raise ValueError("unverified merge")
     if datetime.strptime(run["updated_at"], "%Y-%m-%dT%H:%M:%SZ") > merged:
         raise ValueError("unverified merge")
     merged_pr(run, head, repo, [pr], single=single)
