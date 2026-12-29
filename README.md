@@ -412,6 +412,46 @@ printed head SHA as a condition. Another merge can race this check and
 artifacts can expire. The consumer still validates every restore and
 falls back to a local build on mismatch.
 
+## Cancel abandoned Mergify queue pushes
+
+A Mergify draft can close while its push CI still occupies runners. Add
+the following step to a `pull_request` closure job or use this preview
+workflow. Set `workflow` to the filename of your queue's push CI.
+
+```yaml
+name: Retire queue pushes
+on:
+  pull_request:
+    types: [closed]
+permissions: {}
+jobs:
+  cancel:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: orimovo/scurry/cancel-queue@latest
+        with:
+          workflow: ci.yml
+          dry-run: 'true'
+```
+
+To enable cancellation, set `dry-run: 'false'` and grant only this job
+`actions: write`. Keep `pull-requests: read` for a final check of the draft.
+Keep the job free of checkouts and PR code. The action
+reads the UTF-8 event and GitHub Actions metadata using the job token.
+It requires a closed, unmerged Mergify bot draft targeting `main` from a
+`mergify/merge-queue/` branch in the same repository. It checks the exact
+workflow, repository, push actor, branch and SHA on both the listing and
+a fresh run lookup. Only active first attempts created by the close time
+qualify. Immediately before cancellation it rechecks the PR number, head,
+base, author, draft status and exact closure time to skip stale events.
+Scurry skips reruns and stops on an incomplete listing or more than five
+matches. These checks and cancellation are separate requests. If GitHub
+reports a conflict because the run has finished, Scurry stops without
+retrying or forcing cancellation.
+
 ## Optional cleanup after CI
 
 Add this file as `.github/workflows/cleanup.yml` on your default branch.
