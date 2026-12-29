@@ -18,7 +18,12 @@ def check_history_key(value):
         raise ValueError("history-key must be a stable suite identifier")
 
 
-def config(inline, filename, history_key=""):
+def check_history_platform(value):
+    if value not in ("macOS-ARM64", "macOS-X64", "Linux-ARM64", "Linux-X64"):
+        raise ValueError("history-platform must name a Linux or macOS worker platform")
+
+
+def config(inline, filename, history_key="", history_platform=""):
     if bool(inline.strip()) == bool(filename):
         raise ValueError("provide either config or config-file")
     source = Path(filename).read_text() if filename else inline
@@ -38,7 +43,8 @@ puts JSON.generate(YAML.safe_load(src))
 """
         data = json.loads(subprocess.check_output(["ruby", "-e", loader], input=source, text=True))
     allowed = {"build", "prepare", "strategy", "history", "workers", "adapter", "execute", "discover",
-               "exclusive", "slots", "prioritize", "history-key", "statistic", "window", "required", "build-needs-inputs"}
+               "exclusive", "slots", "prioritize", "history-key", "history-platform", "statistic", "window",
+               "required", "build-needs-inputs"}
     if not isinstance(data, dict) or data.keys() - allowed:
         raise ValueError(f"expected a mapping with keys from {sorted(allowed)}")
     for key, value in data.items():
@@ -51,6 +57,8 @@ puts JSON.generate(YAML.safe_load(src))
                 raise ValueError("build-needs-inputs must be boolean")
         elif key == "history-key":
             check_history_key(value)
+        elif key == "history-platform":
+            check_history_platform(value)
         elif key == "statistic":
             if value not in ("mean", "median"):
                 raise ValueError("statistic must be mean or median")
@@ -76,6 +84,11 @@ puts JSON.generate(YAML.safe_load(src))
         if "history" in data:
             raise ValueError("a history-key override cannot use a static history file")
         data["history-key"] = history_key
+    if history_platform != "":
+        check_history_platform(history_platform)
+        data["history-platform"] = history_platform
+    if "history-platform" in data and "history-key" not in data:
+        raise ValueError("history-platform requires a history-key")
     if data.get("strategy", "duration") not in ("duration", "count"):
         raise ValueError("unknown strategy")
     if data.get("adapter", "nextest") not in ("nextest", "command"):
@@ -134,7 +147,8 @@ def main():
         print("Bundle available", time.time())
         return
     if op == "setup":
-        cfg = config(os.environ["INLINE"], os.environ["FILE"], os.environ.get("HISTORY_KEY", ""))
+        cfg = config(os.environ["INLINE"], os.environ["FILE"], os.environ.get("HISTORY_KEY", ""),
+                     os.environ.get("HISTORY_PLATFORM", ""))
         group = os.environ["GROUP"]
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", group):
             raise ValueError("invalid group")
@@ -172,6 +186,16 @@ def main():
             required.publish(root, requested)
         if role in ("producer", "worker") and "prepare" in cfg:
             shell(cfg["prepare"])
+        if "history-platform" in cfg and role in ("producer", "verify"):
+            # Cache versions include the literal path. Runner temp directories differ
+            # across platforms. Reserve one relative name solely during the transfer.
+            if os.environ["RUNNER_OS"] not in ("Linux", "macOS"):
+                raise ValueError("history-platform needs Linux or macOS for timing cache transfers")
+            if os.path.lexists(".scurry-history.json"):
+                raise ValueError(".scurry-history.json is reserved for history-platform")
+            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                print(f"history-platform={cfg['history-platform']}", file=output)
+                print("history-file=.scurry-history.json", file=output)
         return
     if op in ("run", "verify") and (bundle / "producer-failed.txt").exists():
         raise SystemExit("Producer failed before publishing tests. See the producer log.")
