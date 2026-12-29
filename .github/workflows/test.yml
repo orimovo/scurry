@@ -83,3 +83,17 @@ jobs:
         with:
           names: smoke-${{ github.run_attempt }}
           timeout: 90
+      # Saves require the same-repository PR head, not the synthetic merge.
+      - if: &local-pr github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id && github.base_ref == 'main'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - if: *local-pr
+        uses: ./
+        with:
+          role: preflight
+          preflight: save
+          preflight-path: README.md
+          preflight-key: smoke
+          preflight-early: 'true'
