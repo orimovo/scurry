@@ -10,6 +10,9 @@ inputs:
   timeout:
     description: Maximum wait in seconds
     default: '300'
+  fast-start:
+    description: Also check at 10 and 20 seconds when the interval is at least 30 seconds
+    default: 'false'
   interval:
     description: Poll interval in seconds
     default: '6'
@@ -22,5 +25,6 @@ runs:
         NAMES: ${{ inputs.names }}
         PRODUCERS: ${{ inputs.producers }}
         TIMEOUT: ${{ inputs.timeout }}
+        FAST_START: ${{ inputs.fast-start }}
         INTERVAL: ${{ inputs.interval }}
       run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I "$GITHUB_ACTION_PATH/../wait_artifacts.py"

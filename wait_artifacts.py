@@ -36,6 +36,33 @@ def finished(jobs, producers):
     return complete
 
 
+class PollSchedule:
+    """Fit early lookups inside the first interval without advancing backoff."""
+
+    def __init__(self, env, start, interval):
+        self.start = start
+        self.interval = interval
+        self.regular = 0
+        fast = env.get("FAST_START", "false").lower() == "true" and interval >= 30
+        self.initial = [10, 20, interval] if fast else []
+
+    def pause(self, now, failed, *, backoff=False):
+        # Skip ticks already spent on API calls. After a failure, wait for the
+        # normal check rather than spending another early probe on a retry.
+        while len(self.initial) > 1:
+            left = self.start + self.initial.pop(0) - now
+            if left > 0 and not failed:
+                return left
+        self.regular += 1
+        if self.initial:
+            return max(0, self.start + self.initial.pop() - now)
+        if backoff and self.regular >= 6:
+            # Long cold builds should not exhaust a shared API allowance.
+            cap = 12 if now - self.start < 180 else 45
+            return max(self.interval, min(cap, 2 * self.regular))
+        return self.interval
+
+
 def wait(env):
     names = lines(env["NAMES"])
     producers = lines(env.get("PRODUCERS", ""))
@@ -46,6 +73,7 @@ def wait(env):
     run = int(env["GITHUB_RUN_ID"])
     root = f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/{run}"
     start = time.monotonic()
+    schedule = PollSchedule(env, start, interval)
     deadline = start + timeout
     check_jobs_at = start + 30
     failures = 0
@@ -76,12 +104,10 @@ def wait(env):
             failures += 1
             if failures >= 3:
                 raise
-        # Long cold builds should not exhaust a shared API allowance.
         polls += 1
-        # Keep detection responsive through the first three minutes of a build.
-        cap = 12 if time.monotonic() - start < 180 else 45
-        pause = interval if polls < 6 else max(interval, min(cap, 2 * polls))
-        time.sleep(max(0, min(pause, deadline - time.monotonic())))
+        now = time.monotonic()
+        pause = schedule.pause(now, failures, backoff=True)
+        time.sleep(max(0, min(pause, deadline - now)))
     raise TimeoutError("Scurry artifact wait expired")
 
 

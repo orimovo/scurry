@@ -10,6 +10,7 @@ import time
 import history as timing_history
 import schedule
 import required
+from wait_artifacts import PollSchedule
 
 
 def config(inline, filename):
@@ -77,7 +78,9 @@ puts JSON.generate(YAML.safe_load(src))
 
 def wait(name, timeout, interval):
     endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts"
-    deadline = time.monotonic() + timeout
+    start = time.monotonic()
+    cadence = PollSchedule(os.environ, start, interval)
+    deadline = start + timeout
     errors = 0
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -94,7 +97,8 @@ def wait(name, timeout, interval):
             for artifact in json.loads(response.stdout)["artifacts"]:
                 if artifact["name"] == name and not artifact["expired"]:
                     return
-        time.sleep(min(interval, max(0, deadline - time.monotonic())))
+        now = time.monotonic()
+        time.sleep(min(cadence.pause(now, errors), max(0, deadline - now)))
     raise TimeoutError(f"Producer did not publish {name} before deadline")
 
 

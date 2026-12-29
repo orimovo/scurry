@@ -98,6 +98,14 @@ On retries the latest matching jobs must succeed first. Multiple live artifacts 
 jobs downstream of every validation gate. A timeout fails the step unless
 the caller explicitly provides a fallback.
 
+For a producer that often restores a warm cache, set `fast-start: true`
+and `interval: 30` on the worker action or on `wait-artifacts`. Both check
+immediately, then at 10, 20 and 30 seconds, followed by the normal polling
+schedule. The early checks apply only to intervals of at least 30 seconds
+and are off by default. They share the existing deadline. An API error
+cancels the remaining early checks. Each waiting worker can make up to two
+extra polls, so consider the API budget on large matrices.
+
 ## Caching
 
 The producer accepts `cache-mode` and `cache-key`. Default off. Seed builds cold and saves, require demands an exact hit, auto restores or builds. Use a unique key for all build inputs including the candidate tree, compiler, OS, target, feature set, paths and catalogue. Set tools-key and tools-path for a separate layer restored before prepare. The producer saves those paths after prepare. Include the tool versions and dependency lock digest in the key. Make prepare check the restored tools and install missing ones. Keep secrets and executable code from untrusted sources out of caches. Never trust a cache from an untrusted producer. Test results are always recomputed.
