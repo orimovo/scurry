@@ -11,6 +11,9 @@ on:
       preflight-merged:
         type: boolean
         default: false
+      preflight-single-parent:
+        type: boolean
+        default: false
       preflight-early:
         type: boolean
         default: false
@@ -111,6 +114,7 @@ jobs:
           history-platform: ${{ inputs.history-platform }}
           preflight: ${{ inputs.preflight }}
           preflight-merged: ${{ inputs.preflight-merged }}
+          preflight-single-parent: ${{ inputs.preflight-single-parent }}
           preflight-early: ${{ inputs.preflight-early }}
           preflight-key: ${{ inputs.preflight-key }}
           preflight-exclude: ${{ inputs.preflight-exclude }}
