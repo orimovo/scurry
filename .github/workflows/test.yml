@@ -28,6 +28,21 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest -v
+      - id: exchange
+        uses: ./exchange
+        with:
+          mode: restore
+          source: missing
+          source-job: tests
+          key: smoke
+          path: missing.tar
+      - run: test "${{ steps.exchange.outputs.hit }}" = false && test ! -e missing.tar
+      - if: github.event_name == 'push'
+        uses: ./exchange
+        with:
+          mode: save
+          key: smoke
+          path: README.md
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: smoke-${{ github.run_attempt }}

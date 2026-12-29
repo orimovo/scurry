@@ -161,6 +161,51 @@ Give the reader only Actions read and Contents read on the public source. Keep p
 
 Scurry checks owner ID, source repository, default branch ancestry, workflow path, successful push, revision, attempt-specific name, runner OS and architecture, GitHub archive digest and payload digest. Exports expire after three days and payloads are limited to 512 MiB. This verifies transport and run identity. It cannot prove that a trusted workflow built the right thing. Derive the key from every relevant input including sources, dependencies, required outputs, runner image, target, toolchain and flags. Use one unique identity per exported payload. Never include secrets. Only the runnable file is shared. Discovery, scheduling, execution and verification still run in the consumer.
 
+### Exchange one file independently of test sharding
+
+Use `exchange` to transfer a locally built file from a trusted public workflow
+in the same account. Save only on the default branch, on push, schedule or
+manual dispatch. Give the job a stable name such as `compiler`. Compute the
+same complete build identity on both sides, including the exact toolchain,
+build recipe, source, dependencies and runner image.
+
+```yaml
+- uses: orimovo/scurry/exchange@latest
+  with:
+    mode: save
+    path: host.tar
+    key: ${{ steps.build.outputs.key }}
+```
+
+In an isolated read-only consumer, pass the exact producer job name and
+40-character commit. Supply a source reader with Actions and Contents read
+access if the default `github.token` cannot read the artifact and job log.
+Keep any reader secret out of untrusted jobs.
+
+```yaml
+- id: host
+  uses: orimovo/scurry/exchange@latest
+  with:
+    mode: restore
+    path: host.tar
+    key: ${{ steps.inputs.outputs.key }}
+    source: my-org/tools/.github/workflows/build.yml@${{ steps.inputs.outputs.sha }}
+    source-job: compiler
+    token: ${{ secrets.SCURRY_READER }}
+- if: steps.host.outputs.hit != 'true'
+  run: ./build-host.sh
+```
+
+Use a fresh workspace-relative path with an existing parent. A miss leaves
+the destination untouched. The consumer must build locally on any miss and
+validate its own archive contents before use. The action never executes the
+file. The normal owner, revision, attempt, OS, architecture and digest checks
+apply. The producer must be a successful GitHub-hosted job in a completed,
+successful run. The upload ID in that job's log must match the artifact.
+Missing logs or more than 100 jobs in the source run result in a miss. The
+save step returns `artifact-id`. The file expires after three days. Keep
+imported files out of signing jobs and never export them again.
+
 ## Compare full workflows
 
 [Full CI measurements and reproduction commands](benchmarks/kscript.md#full-ci-controls) include elapsed time and aggregate runner minutes. Use `python3 benchmarks/compare.py OWNER/REPO ORIGINAL_RUN_ID CANDIDATE_RUN_ID --gate ci-ok` with your own required job name. Check test coverage in both runs independently.

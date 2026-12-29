@@ -1,0 +1,66 @@
+name: Scurry file exchange
+description: Publish or verify one build output from a trusted public workflow.
+inputs:
+  mode:
+    description: save or restore
+    required: true
+  path:
+    description: Workspace-relative file, with an existing parent directory
+    required: true
+  key:
+    description: Complete build identity, including tools, dependencies, target and flags
+    required: true
+  source:
+    description: On restore, owner/repo/.github/workflows/file.yml@full-commit-sha
+  source-job:
+    description: On restore, exact producer job name including any matrix suffix
+  token:
+    description: Source Actions and Contents reader for restore, defaults to github.token
+outputs:
+  hit:
+    description: True only after restoring the verified file
+    value: ${{ steps.exchange.outputs.hit || 'false' }}
+  artifact-id:
+    description: Uploaded artifact ID on save
+    value: ${{ steps.upload.outcome == 'success' && steps.upload.outputs.artifact-id || steps.retry.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - id: exchange
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        FILE_PATH: ${{ inputs.path }}
+        SHARE_KEY: ${{ inputs.key }}
+        REUSE_FROM: ${{ inputs.source }}
+        SOURCE_JOB: ${{ inputs.source-job }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        GH_TOKEN: ${{ inputs.mode == 'restore' && (inputs.token || github.token) || '' }}
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I "$GITHUB_ACTION_PATH/../reuse.py" exchange
+    - id: upload
+      if: steps.exchange.outputs.name != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.exchange.outputs.name }}
+        path: ${{ steps.exchange.outputs.folder }}
+        if-no-files-found: error
+        retention-days: 3
+        compression-level: 0
+    - id: retry
+      if: steps.upload.outcome == 'failure'
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: ${{ steps.exchange.outputs.name }}
+        path: ${{ steps.exchange.outputs.folder }}
+        if-no-files-found: error
+        retention-days: 3
+        compression-level: 0
+    - if: steps.upload.outcome == 'success' || steps.retry.outcome == 'success'
+      shell: bash
+      env:
+        RECEIPT: ${{ steps.upload.outcome == 'success' && steps.upload.outputs.artifact-id || steps.retry.outputs.artifact-id }}
+        NAME: ${{ steps.exchange.outputs.name }}
+      run: |
+        [[ "$RECEIPT" =~ ^[1-9][0-9]*$ ]] || exit 1
+        echo "Scurry exchange $NAME artifact $RECEIPT"
