@@ -2,7 +2,7 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import stat
@@ -36,8 +36,18 @@ def identity():
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def publish(root):
-    archive = root / "bundle/tests.tar.zst"
+FILE_EVENTS = {"push", "workflow_dispatch", "schedule"}
+
+
+def artifact_name(attempt, standalone):
+    prefix = "scurry-file" if standalone else "scurry-export"
+    return f"{prefix}-{identity()}-{int(attempt)}"
+
+
+def publish(root, archive=None):
+    standalone = archive is not None
+    if not standalone:
+        archive = root / "bundle/tests.tar.zst"
     if archive.is_symlink() or not archive.is_file() or not 0 < archive.stat().st_size <= MAX_BYTES:
         raise ValueError("invalid payload")
     directory = root / "export"
@@ -46,7 +56,7 @@ def publish(root):
     (directory / "manifest.json").write_text(json.dumps({
         "key": identity(), "sha256": digest(archive), "revision": os.environ["GITHUB_SHA"]
     }))
-    return f"scurry-export-{identity()}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+    return artifact_name(os.environ["GITHUB_RUN_ATTEMPT"], standalone)
 
 
 def api(endpoint):
@@ -55,7 +65,24 @@ def api(endpoint):
     return json.loads(raw)
 
 
-def locate(source):
+def verify_receipt(prefix, run, job_name, item):
+    rid, attempt = int(run["id"]), int(run["run_attempt"])
+    page = api(f"{prefix}/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
+    job, = [j for j in page["jobs"] if j["name"] == job_name]
+    if not (len(page["jobs"]) == page["total_count"] and job["run_id"] == rid
+            and job["run_attempt"] == attempt and job["head_sha"] == run["head_sha"]
+            and job["status"] == "completed" and job["conclusion"] == "success"
+            and job["runner_group_id"] == 0 and job["runner_group_name"] == "GitHub Actions"):
+        raise ValueError("untrusted producer job")
+    endpoint = f"{prefix}/actions/jobs/{int(job['id'])}/logs"
+    log = subprocess.check_output(["gh", "api", "--allow-escape-sequences", "--hostname", "github.com", endpoint],
+                                  stderr=subprocess.DEVNULL, timeout=15)
+    pattern = rb"(?m)^\d{4}-\d\d-\d\dT[0-9:.]+Z Scurry exchange " + re.escape(item["name"].encode())
+    if re.findall(pattern + rb" artifact (\d+)\r?$", log) != [str(int(item["id"])).encode()]:
+        raise ValueError("missing upload receipt")
+
+
+def locate(source, job_name=None):
     match = SOURCE.fullmatch(source)
     if not match:
         raise ValueError("expected owner/repository/.github/workflows/file.yml@commit")
@@ -72,14 +99,17 @@ def locate(source):
     comparison = api(f"{prefix}/compare/{rev}...{branch}?per_page=1")
     if comparison["merge_base_commit"]["sha"] != rev:
         raise ValueError("revision outside default branch")
-    runs = api(f"{prefix}/actions/workflows/{workflow}/runs?event=push&status=success&head_sha={rev}&per_page=10")
+    standalone = job_name is not None
+    events = FILE_EVENTS if standalone else {"push"}
+    query = "" if standalone else "event=push&"
+    runs = api(f"{prefix}/actions/workflows/{workflow}/runs?{query}status=success&head_sha={rev}&per_page=10")
     for run in runs["workflow_runs"]:
-        if not (run["event"] == "push" and run["status"] == "completed" and run["conclusion"] == "success"
+        if not (run["event"] in events and run["status"] == "completed" and run["conclusion"] == "success"
                 and run["path"] == ".github/workflows/" + workflow
                 and run["head_sha"] == rev and run["head_branch"] == metadata["default_branch"]
                 and run["repository"]["id"] == run["head_repository"]["id"] == metadata["id"]):
             continue
-        name = f"scurry-export-{identity()}-{run['run_attempt']}"
+        name = artifact_name(run["run_attempt"], standalone)
         artifacts = api(f"{prefix}/actions/runs/{run['id']}/artifacts?name={name}")["artifacts"]
         candidates = [item for item in artifacts if item["name"] == name and not item["expired"]]
         if len(candidates) != 1:
@@ -92,6 +122,8 @@ def locate(source):
                 or not 0 < item["size_in_bytes"] <= MAX_BYTES + 65536
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"])):
             raise ValueError("invalid artifact metadata")
+        if standalone:
+            verify_receipt(prefix, run, job_name, item)
         return f"{prefix}/actions/artifacts/{item['id']}/zip", item, rev
     raise ValueError("no matching completed build")
 
@@ -116,20 +148,69 @@ def unpack(path, item, revision, destination):
             raise ValueError("payload digest mismatch")
 
 
-def restore(root, source):
+def restore(root, source, job_name=None, destination=None):
     # Never extract paths from the zip. Commit a verified file atomically.
     with tempfile.TemporaryDirectory(dir=root) as folder:
-        endpoint, item, revision = locate(source)
+        endpoint, item, revision = locate(source, job_name)
         path = Path(folder) / "artifact.zip"
         with path.open("wb") as stream:
             subprocess.run(["gh", "api", "--allow-escape-sequences", "--hostname", "github.com", endpoint],
                            stdout=stream, stderr=subprocess.DEVNULL, check=True, timeout=45)
         payload = path.with_name("payload")
         unpack(path, item, revision, payload)
-        payload.replace(root / "bundle/tests.tar.zst")
+        if destination is None:
+            payload.replace(root / "bundle/tests.tar.zst")
+        else:
+            # Same filesystem. Never replace an existing consumer file.
+            os.link(payload, destination)
+
+
+def workspace_file(value):
+    relative = Path(value)
+    if (not relative.parts or PureWindowsPath(value).anchor or ".." in relative.parts
+            or ":" in value or any(c in value for c in "\r\n\0")):
+        raise ValueError("expected a workspace file")
+    root = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+    path = root / relative
+    if path.is_symlink() or path.parent.resolve(strict=True) != path.parent:
+        raise ValueError("linked path")
+    return path
+
+
+def exchange():
+    mode = os.environ["MODE"]
+    if mode == "save":
+        if (os.environ["GITHUB_EVENT_NAME"] not in FILE_EVENTS or not os.environ["DEFAULT_BRANCH"]
+                or os.environ["GITHUB_REF"] != "refs/heads/" + os.environ["DEFAULT_BRANCH"]):
+            raise ValueError("expected a default branch build")
+        path = workspace_file(os.environ["FILE_PATH"])
+        if path.stat().st_nlink != 1:
+            raise ValueError("linked file")
+        root = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+        name = publish(root, path)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            print("name=" + name, "folder=" + str(root / "export"), sep="\n", file=out)
+        return
+    if mode != "restore":
+        raise SystemExit("Expected save or restore")
+    try:
+        job = os.environ["SOURCE_JOB"]
+        if not os.environ.get("GH_TOKEN") or not job.strip():
+            raise ValueError("missing reader or source job")
+        path = workspace_file(os.environ["FILE_PATH"])
+        if path.exists():
+            raise ValueError("destination already exists")
+        restore(path.parent, os.environ["REUSE_FROM"], job, path)
+    except Exception as error:
+        print(f"Scurry file unavailable ({type(error).__name__}).")
+        return
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        print("hit=true", file=out)
 
 
 def main():
+    if sys.argv[1] == "exchange":
+        return exchange()
     root = Path(os.environ["RUNNER_TEMP"]) / "scurry"
     if sys.argv[1] == "publish":
         name = publish(root)
