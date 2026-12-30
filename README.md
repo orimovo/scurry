@@ -95,15 +95,13 @@ arriving does not mean the producer has finished all its checks.
 Scurry's reads of artifacts and job states are safe to repeat. Each request
 has its own timeout. Timeouts, broken connections, server errors and rate
 limits (honouring `Retry-After`) are tried again with a growing pause, up to
-8 consecutive failures and never past the step's time limit. Workers and the
+8 consecutive failures. A wait never runs past its `timeout`, and each step
+that downloads worker files has 20 minutes. Workers and the
 verifier download their files with the same retries, including an artifact
 GitHub does not list yet, and check each archive's size and SHA-256 digest.
 That needs `actions: read` on those jobs. A refused request (401, 403 or a
 missing repository or run) and a wrong digest fail at once. When a limit is
 reached the error names what was awaited and what GitHub last said.
-
-No step can end a runner that has stopped reporting to GitHub, so give
-waiting jobs a `timeout-minutes` as well.
 
 ## What a wait covers
 
