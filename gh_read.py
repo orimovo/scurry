@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -64,23 +65,56 @@ def response(stream):
     return int(status.split()[1]), headers
 
 
-def get(endpoint, timeout, stream, *, missing_ok=False, binary=False):
+def brief(text):
+    """Error text fit for a log: addresses without their query, then shortened."""
+    return re.sub(r"""(https?://[^\s"'?]*)\?[^\s"']*""", r"\1", text).strip()[:300]
+
+
+def run(cmd, stream, timeout, limit=None):
+    """subprocess.run into a stream, stopping as soon as the output passes limit bytes."""
+    expired = threading.Event()
+    with tempfile.TemporaryFile() as errors, \
+            subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors) as child:
+        def stop():
+            expired.set()
+            child.kill()
+
+        timer = threading.Timer(timeout, stop)
+        timer.start()
+        try:
+            written = 0
+            while block := child.stdout.read(1024 * 1024):
+                written += len(block)
+                if limit is not None and written > limit:
+                    raise ValueError("artifact is larger than listed, so its digest cannot match")
+                stream.write(block)
+            child.wait()
+        finally:
+            timer.cancel()
+            child.kill()  # Does nothing once the process has been waited for.
+        if expired.is_set():
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        errors.seek(0)
+        return subprocess.CompletedProcess(cmd, child.returncode, stderr=errors.read())
+
+
+def get(endpoint, timeout, stream, *, missing_ok=False, binary=False, limit=None):
     """Write one response to an empty stream and leave it positioned at the body."""
     cmd = ["gh", "api", "--hostname", "github.com", "--method", "GET", "-i", endpoint]
     escape = ["--allow-escape-sequences"] if binary else []
     try:
-        result = subprocess.run(cmd + escape, stdout=stream, stderr=subprocess.PIPE, timeout=timeout)
+        result = run(cmd + escape, stream, timeout, limit)
         if escape and result.returncode and b"unknown flag" in result.stderr:
             # Older gh writes binary output without being asked.
             stream.seek(0)
             stream.truncate()
-            result = subprocess.run(cmd, stdout=stream, stderr=subprocess.PIPE, timeout=timeout)
+            result = run(cmd, stream, timeout, limit)
     except subprocess.TimeoutExpired:
         raise Transient(f"no complete reply within {timeout:.0f}s") from None
     stream.seek(0)
     status, headers = response(stream)
     if result.returncode:
-        said = result.stderr.decode(errors="replace").strip()[:300] or f"gh exit {result.returncode}"
+        said = brief(result.stderr.decode(errors="replace")) or f"gh exit {result.returncode}"
         # Exit 4 is gh's own "no credential", which waiting cannot cure.
         if result.returncode == 4:
             raise RuntimeError("GitHub refused the request: " + said)
@@ -169,6 +203,7 @@ def download(repo, item, destination, deadline):
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest") or ""):
         raise ValueError("artifact has no SHA-256 digest")
     endpoint = f"repos/{repo}/actions/artifacts/{int(item['id'])}/zip"
+    most = item["size_in_bytes"] + 65536  # The reply headers come first.
     # Two minutes, or longer for an archive that needs it at 1 MiB/s.
     limit = max(120, item["size_in_bytes"] // 1024 ** 2)
     Path(destination).mkdir(parents=True, exist_ok=True)
@@ -177,7 +212,8 @@ def download(repo, item, destination, deadline):
 
         def attempt():
             with tempfile.TemporaryFile(dir=folder) as raw:
-                get(endpoint, min(limit, left(deadline, item["name"])), raw, missing_ok=True, binary=True)
+                get(endpoint, min(limit, left(deadline, item["name"])), raw, missing_ok=True,
+                    binary=True, limit=most)
                 with archive.open("wb") as out:
                     shutil.copyfileobj(raw, out)
 

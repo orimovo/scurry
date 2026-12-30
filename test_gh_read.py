@@ -1,4 +1,5 @@
 """Slow, late and refusing GitHub replies, served by a stand-in gh command."""
+from contextlib import redirect_stdout
 import hashlib
 import io
 import json
@@ -31,6 +32,10 @@ count.write_text(str(used + 1))
 reply = script[key][min(used, len(script[key]) - 1)]
 time.sleep(reply.get("sleep", 0))
 status = reply.get("status", 200)
+if reply.get("endless"):
+    sys.stdout.buffer.write(b"HTTP/2.0 200 X\\r\\nServer: stand-in\\r\\n\\r\\n")
+    while True:
+        sys.stdout.buffer.write(bytes(65536))
 if status:
     headers = dict(reply.get("headers", {{}}), Server="stand-in")
     head = "".join(f"{{k}}: {{v}}\\r\\n" for k, v in headers.items())
@@ -232,6 +237,27 @@ class Reads(unittest.TestCase):
         self.serve(list=[listed(self.payload(zipped({"tests.tar.zst": content})))], zip=[{"file": "a.zip"}])
         self.fetch()
         self.assertEqual((self.root / "out/tests.tar.zst").read_bytes(), content)
+
+    def test_error_text_drops_query_strings(self):
+        address = "https://store.example/a/b.zip?se=2027&sig=SECRET%3D&sv=1"
+        for said in (f'Get "{address}": dial tcp: no such host', "x" * 260 + " " + address):
+            with self.subTest(said=said[:20]):
+                (self.root / "calls").unlink(missing_ok=True)
+                (self.root / "count1").unlink(missing_ok=True)
+                self.serve(list=[listed(self.payload())], zip=[{"status": 0, "said": said}])
+                log = io.StringIO()
+                with redirect_stdout(log), self.assertRaises(TimeoutError) as raised:
+                    self.fetch()
+                text = log.getvalue() + str(raised.exception)
+                self.assertIn("https://store", text)
+                for part in ("sig=", "SECRET", "?se"):
+                    self.assertNotIn(part, text)
+
+    def test_download_stops_once_it_passes_the_listed_size(self):
+        self.serve(list=[listed(self.payload())], zip=[{"endless": True}])
+        with self.assertRaisesRegex(ValueError, "larger than listed"):
+            self.fetch()
+        self.assertEqual((self.calls("/zip"), self.pauses), (1, []))
 
     def test_duplicates_nobody_asked_for_do_not_matter(self):
         self.serve(list=[listed(artifact("bundle"), artifact("log", 1), artifact("log", 2))])
