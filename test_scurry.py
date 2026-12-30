@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import gh_read
 import scurry
 
 
@@ -57,42 +58,40 @@ class Configuration(unittest.TestCase):
 @patch.dict(os.environ, GITHUB_REPOSITORY="test/project", GITHUB_RUN_ID="42")
 class Polling(unittest.TestCase):
     @patch("scurry.time.sleep")
-    @patch("scurry.subprocess.run")
-    def test_only_current_unexpired_artifact(self, run, sleep):
+    @patch("gh_read.page")
+    def test_only_current_unexpired_artifact(self, page, sleep):
         def response(*artifacts):
-            return subprocess.CompletedProcess([], 0, json.dumps({"artifacts": artifacts}))
+            return {"artifacts": artifacts}
 
-        run.side_effect = [subprocess.CompletedProcess([], 1, "", "unavailable"),
-                           response({"name": "bundle-2", "expired": True},
-                                    {"name": "bundle-1", "expired": False}),
-                           response({"name": "bundle-2", "expired": False})]
+        page.side_effect = [gh_read.Transient("unavailable"),
+                            response({"name": "bundle-2", "expired": True},
+                                     {"name": "bundle-1", "expired": False}),
+                            response({"name": "bundle-2", "expired": False})]
         scurry.wait("bundle-2", 60, 5)
         self.assertEqual(sleep.call_count, 2)
         self.assertIn("repos/test/project/actions/runs/42/artifacts?name=bundle-2",
-                      run.call_args.args[0])
+                      page.call_args.args[0])
 
     @patch("scurry.time.sleep")
-    @patch("scurry.subprocess.run")
-    def test_repeated_api_errors_abort(self, run, sleep):
-        run.return_value = subprocess.CompletedProcess([], 1, "", "forbidden")
-        with self.assertRaisesRegex(RuntimeError, "forbidden"):
-            scurry.wait("bundle", 60, 5)
-        self.assertEqual(run.call_count, 3)
+    @patch("gh_read.page")
+    def test_repeated_api_errors_abort(self, page, sleep):
+        page.side_effect = gh_read.Transient("HTTP 502")
+        with self.assertRaisesRegex(TimeoutError, "bundle.*HTTP 502"):
+            scurry.wait("bundle", 600, 5)
+        self.assertEqual(page.call_count, gh_read.ATTEMPTS)
 
     @patch("scurry.time.sleep")
-    @patch("scurry.subprocess.run")
-    def test_api_timeout_retries_inside_deadline(self, run, sleep):
-        run.side_effect = [subprocess.TimeoutExpired(["gh"], 4),
-                           subprocess.CompletedProcess([], 0, '{"artifacts":[{"name":"ok","expired":false}]}')]
+    @patch("gh_read.page")
+    def test_api_timeout_retries_inside_deadline(self, page, sleep):
+        page.side_effect = [gh_read.Transient("no reply"), {"artifacts": [{"name": "ok", "expired": False}]}]
         scurry.wait("ok", 5, 2)
-        self.assertLessEqual(run.call_args.kwargs["timeout"], 5)
+        self.assertLessEqual(page.call_args.args[1], 5)
         sleep.assert_called_once_with(2)
 
     @patch("scurry.time.monotonic", side_effect=[0, 1, 4, 5])
     @patch("scurry.time.sleep")
-    @patch("scurry.subprocess.run")
-    def test_deadline_caps_sleep(self, run, sleep, clock):
-        run.return_value = subprocess.CompletedProcess([], 0, '{"artifacts":[]}')
+    @patch("gh_read.page", return_value={"artifacts": []})
+    def test_deadline_caps_sleep(self, page, sleep, clock):
         with self.assertRaises(TimeoutError):
             scurry.wait("bundle", 5, 10)
         sleep.assert_called_once_with(1)

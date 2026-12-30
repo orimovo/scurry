@@ -7,10 +7,10 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 
+import gh_read
 import schedule
 
 
@@ -92,23 +92,33 @@ def unpack(package, name, target):
     print(f"Verified {len(files)} files from {name}")
 
 
-def remaining(deadline):
-    seconds = deadline - time.monotonic()
-    if seconds <= 0:
-        raise TimeoutError("required producer deadline expired")
-    return seconds
-
-
 def wait(repo, run, expected, deadline, interval):
+    """Poll until every input is listed, and return them by name."""
     endpoint = f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100"
-    while True:
-        raw = subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint],
-                                      timeout=remaining(deadline))
-        ready = {item["name"] for page in json.loads(raw)
-                 for item in page["artifacts"] if not item["expired"]}
-        if expected <= ready:
-            return
-        time.sleep(min(interval, remaining(deadline)))
+    failures, said = 0, "nothing yet"
+    while time.monotonic() < deadline:
+        after = 0
+        try:
+            ready = gh_read.live(gh_read.pages(endpoint, deadline), run, expected.__contains__)
+            failures = 0
+            missing = sorted(expected - ready.keys())
+            if not missing:
+                return {name: ready[name] for name in expected}
+            said = "not listed: " + ", ".join(missing)
+        except gh_read.Transient as error:
+            if time.monotonic() >= deadline and said != "nothing yet":
+                break  # A request cut short by the limit says nothing new.
+            failures += 1
+            after, said = error.after, str(error)
+            print(f"GitHub read failed ({failures}/{gh_read.ATTEMPTS}): {said}", flush=True)
+            if failures >= gh_read.ATTEMPTS:
+                break
+        except TimeoutError:
+            break
+        pause = max(interval, gh_read.delay(failures, after)) if failures else interval
+        time.sleep(max(0, min(pause, deadline - time.monotonic())))
+    raise TimeoutError(f"required producer deadline expired. Awaited: {', '.join(sorted(expected))}. "
+                       f"GitHub last said: {said}")
 
 
 def fetch(root):
@@ -119,15 +129,14 @@ def fetch(root):
     artifacts = {name: f"{base}-required-{name}" for name in names}
     repo, run = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
     deadline = time.monotonic() + int(os.environ["TIMEOUT"])
-    wait(repo, run, set(artifacts.values()), deadline, int(os.environ["INTERVAL"]))
+    items = wait(repo, run, set(artifacts.values()), deadline, int(os.environ["INTERVAL"]))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         staged = Path(tmp) / "inputs"
         staged.mkdir()
 
         def download(name):
             package = Path(tempfile.mkdtemp(dir=tmp))
-            subprocess.run(["gh", "run", "download", run, "--repo", repo, "--name",
-                            artifacts[name], "--dir", package], check=True, timeout=remaining(deadline))
+            gh_read.download(repo, items[artifacts[name]], package, deadline)
             unpack(package, name, staged / name)
 
         with ThreadPoolExecutor(max_workers=min(4, len(names))) as pool:

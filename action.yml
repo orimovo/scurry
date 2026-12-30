@@ -313,11 +313,12 @@ runs:
         INTERVAL: ${{ inputs.interval }}
         TIMEOUT: ${{ inputs.timeout }}
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" wait
+    # Our own download retries while GitHub's listing lags and checks the digest.
     - if: inputs.role == 'worker' || inputs.role == 'verify'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ${{ steps.setup.outputs.name }}
-        path: ${{ runner.temp }}/scurry/bundle
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/scurry.py" bundle
     - if: inputs.role == 'worker'
       shell: bash
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" run
@@ -339,11 +340,10 @@ runs:
         retention-days: 1
         if-no-files-found: error
     - if: inputs.role == 'verify'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        pattern: ${{ steps.setup.outputs.name }}-result-*
-        path: ${{ runner.temp }}/scurry/results
-        merge-multiple: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/scurry.py" results
     - if: inputs.role == 'verify'
       shell: bash
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" verify

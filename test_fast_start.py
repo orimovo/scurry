@@ -1,10 +1,10 @@
 """The worker and standalone action use the same deadline and startup cadence."""
 import os
 from pathlib import Path
-import subprocess
 import unittest
 from unittest.mock import patch
 
+import gh_read
 import scurry
 import wait_artifacts
 
@@ -24,14 +24,14 @@ class FastStart(unittest.TestCase):
             polls.append(now)
             advance(latency)
             if len(polls) in errors:
-                raise subprocess.TimeoutExpired("gh", 1)
+                raise gh_read.Transient("no reply")
             if standalone:
                 return []
-            return subprocess.CompletedProcess([], 0, '{"artifacts":[]}')
+            return {"artifacts": []}
 
         with patch.dict(os.environ, env), patch("time.monotonic", side_effect=lambda: now), \
                 patch("time.sleep", side_effect=advance), \
-                patch("wait_artifacts.pages" if standalone else "scurry.subprocess.run", side_effect=missing), \
+                patch("wait_artifacts.pages" if standalone else "gh_read.page", side_effect=missing), \
                 self.assertRaises(TimeoutError):
             if standalone:
                 wait_artifacts.wait(env)

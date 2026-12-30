@@ -1,8 +1,13 @@
 """Wait for exact same-run transfers without downloading or executing their contents."""
-import json
 import os
-import subprocess
+from pathlib import Path
+import sys
 import time
+
+# Isolated mode leaves the action's own directory off the path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gh_read
+from gh_read import pages
 
 
 def lines(value):
@@ -10,16 +15,6 @@ def lines(value):
     if len(items) != len(set(items)):
         raise ValueError("duplicate input")
     return set(items)
-
-
-def pages(endpoint, deadline):
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise TimeoutError("Scurry artifact wait expired")
-    raw = subprocess.check_output(
-        ["gh", "api", "--hostname", "github.com", "--paginate", "--slurp", endpoint],
-        timeout=min(left, 25))
-    return json.loads(raw)
 
 
 def finished(jobs, producers):
@@ -32,7 +27,7 @@ def finished(jobs, producers):
             complete = False
             continue
         if matches[0]["conclusion"] != "success":
-            raise RuntimeError(f"producer {name!r} did not succeed")
+            raise RuntimeError(f"producer {name!r} did not succeed: {matches[0]['conclusion']}")
     return complete
 
 
@@ -78,37 +73,48 @@ def wait(env):
     check_jobs_at = start + 30
     failures = 0
     polls = 0
+    missing, waiting, said = set(names), "", "nothing yet"
     print(f"Worker ready. Waiting for {len(names)} artifact(s) from run {run}.", flush=True)
     while time.monotonic() < deadline:
+        after = 0
         try:
             if producers and (retry or time.monotonic() >= check_jobs_at):
                 data = pages(root + "/jobs?filter=latest&per_page=100", deadline)
-                if finished([j for page in data for j in page["jobs"] if j["run_id"] == run], producers):
+                jobs = [j for page in data for j in page["jobs"] if j["run_id"] == run]
+                if finished(jobs, producers):
                     producers.clear()
+                waiting = "; ".join(f"{j['name']}: {j['status']}" for j in jobs
+                                    if any(j["name"] == n or j["name"].endswith(" / " + n) for n in producers))
+                said = f"producers not finished ({waiting or 'no matching job listed'})"
                 check_jobs_at = time.monotonic() + 45
             if not retry or not producers:
-                data = pages(root + "/artifacts?per_page=100", deadline)
-                seen = {}
-                for page in data:
-                    for item in page["artifacts"]:
-                        key = item["name"]
-                        if key in names and not item["expired"] and item["workflow_run"]["id"] == run:
-                            seen.setdefault(key, set()).add(item["id"])
-                if any(len(ids) > 1 for ids in seen.values()):
-                    raise ValueError("ambiguous artifact name, use attempt-specific inputs")
-                if names <= seen.keys():
+                seen = gh_read.live(pages(root + "/artifacts?per_page=100", deadline), run, names.__contains__)
+                missing = names - seen.keys()
+                if not missing:
                     print(f"All requested artifacts are available after {time.monotonic() - start:.1f}s ({polls + 1} polls).")
                     return
+                said = "not listed: " + ", ".join(sorted(missing))
+                if waiting:
+                    said += f"; producers: {waiting}"
             failures = 0
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except gh_read.Transient as error:
+            if time.monotonic() >= deadline and said != "nothing yet":
+                break  # A request cut short by the limit says nothing new.
             failures += 1
-            if failures >= 3:
-                raise
+            after, said = error.after, str(error)
+            print(f"GitHub read failed ({failures}/{gh_read.ATTEMPTS}): {said}", flush=True)
+            if failures >= gh_read.ATTEMPTS:
+                break
+        except TimeoutError:
+            break
         polls += 1
         now = time.monotonic()
         pause = schedule.pause(now, failures, backoff=True)
+        if failures:
+            pause = max(pause, gh_read.delay(failures, after))
         time.sleep(max(0, min(pause, deadline - now)))
-    raise TimeoutError("Scurry artifact wait expired")
+    raise TimeoutError(f"Scurry artifact wait expired (limit {timeout}s). "
+                       f"Awaited: {', '.join(sorted(missing))}. GitHub last said: {said}")
 
 
 if __name__ == "__main__":

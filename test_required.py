@@ -68,9 +68,9 @@ class RequiredTests(unittest.TestCase):
     @patch.dict(os.environ, GITHUB_RUN_ID="456", GITHUB_REPOSITORY="org/repo",
                 INTERVAL="2", TIMEOUT="60")
     @patch("required.time.sleep")
-    @patch("required.subprocess.check_output")
-    @patch("required.subprocess.run")
-    def test_uses_current_run_and_stages_both_packages(self, run, lookup, sleep):
+    @patch("gh_read.pages")
+    @patch("gh_read.download")
+    def test_uses_current_run_and_stages_both_packages(self, download, lookup, sleep):
         names = ["tool", "fixture"]
         (self.root / "config.json").write_text(json.dumps({"requires": names}))
         (self.root / "name").write_text("scurry-linux-3")
@@ -81,14 +81,16 @@ class RequiredTests(unittest.TestCase):
             artifacts[f"scurry-linux-3-required-{name}"] = self.package.rename(self.root / name)
 
         def response(expired):
-            return json.dumps([{"artifacts": [{"name": k, "expired": expired} for k in artifacts]}])
+            return [{"artifacts": [{"name": k, "id": i, "expired": expired, "workflow_run": {"id": 456}}
+                                   for i, k in enumerate(artifacts)]}]
         lookup.side_effect = [response(True), response(False)]
-        def download(args, **kwargs):
-            self.assertEqual(args[:6], ["gh", "run", "download", "456", "--repo", "org/repo"])
-            shutil.copytree(artifacts[args[7]], args[-1], dirs_exist_ok=True)
-        run.side_effect = download
+
+        def fetch(repo, item, package, deadline):
+            self.assertEqual(repo, "org/repo")
+            shutil.copytree(artifacts[item["name"]], package, dirs_exist_ok=True)
+        download.side_effect = fetch
         required.fetch(self.root)
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(download.call_count, 2)
         sleep.assert_called_once_with(2)
         for name in names:
             self.assertEqual((self.root / "inputs" / name / "value").read_text(), name)

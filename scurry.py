@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 
+import gh_read
 import history as timing_history
 import schedule
 import required
@@ -104,24 +105,48 @@ def wait(name, timeout, interval):
     cadence = PollSchedule(os.environ, start, interval)
     deadline = start + timeout
     errors = 0
+    said = "nothing yet"
     while (remaining := deadline - time.monotonic()) > 0:
+        after = 0
         try:
-            response = subprocess.run(["gh", "api", endpoint + "?name=" + name],
-                                      capture_output=True, text=True, timeout=min(30, remaining))
-        except subprocess.TimeoutExpired:
-            response = subprocess.CompletedProcess([], 1, "", "GitHub API request timed out")
-        if response.returncode:
-            errors += 1
-            if errors >= 3:
-                raise RuntimeError("Artifact lookup failed: " + response.stderr[:300])
-        else:
+            data = gh_read.page(endpoint + "?name=" + name, min(gh_read.CALL, remaining))
             errors = 0
-            for artifact in json.loads(response.stdout)["artifacts"]:
+            for artifact in data["artifacts"]:
                 if artifact["name"] == name and not artifact["expired"]:
                     return
+            said = "not listed yet"
+        except gh_read.Transient as error:
+            if time.monotonic() >= deadline and said != "nothing yet":
+                break  # A request cut short by the limit says nothing new.
+            errors += 1
+            after, said = error.after, str(error)
+            print(f"GitHub read failed ({errors}/{gh_read.ATTEMPTS}): {said}", flush=True)
+            if errors >= gh_read.ATTEMPTS:
+                break
         now = time.monotonic()
-        time.sleep(min(cadence.pause(now, errors), max(0, deadline - now)))
-    raise TimeoutError(f"Producer did not publish {name} before deadline")
+        pause = cadence.pause(now, errors)
+        if errors:
+            pause = max(pause, gh_read.delay(errors, after))
+        time.sleep(min(pause, max(0, deadline - now)))
+    raise TimeoutError(f"Producer did not publish {name} before deadline. GitHub last said: {said}")
+
+
+def fetch_artifacts(op, root):
+    """Download the run's bundle, or every worker result, for this attempt."""
+    repo, run = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
+    name = (root / "name").read_text()
+    deadline = time.monotonic() + 1200
+    if op == "bundle":
+        items = gh_read.find(repo, run, [name], deadline)
+        target = root / "bundle"
+    else:
+        workers = schedule.read(root / "config.json")["workers"]
+        prefix = name + "-result-"
+        items = gh_read.find(repo, run, [prefix + str(i) for i in range(workers)], deadline, prefix=prefix)
+        target = root / "results"
+    for item in items.values():
+        gh_read.download(repo, item, target, deadline)
+    print(f"Verified and extracted {len(items)} artifact(s)")
 
 
 def shell(script):
@@ -130,7 +155,7 @@ def shell(script):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["setup", "build", "plan", "wait", "run", "verify"])
+    parser.add_argument("operation", choices=["setup", "build", "plan", "wait", "bundle", "results", "run", "verify"])
     op = parser.parse_args().operation
     root = Path(os.environ["RUNNER_TEMP"]) / "scurry"
     if op == "setup" and root.exists():
@@ -145,6 +170,9 @@ def main():
         print("Worker ready", time.time(), flush=True)
         wait((root / "name").read_text(), int(os.environ["TIMEOUT"]), int(os.environ["INTERVAL"]))
         print("Bundle available", time.time())
+        return
+    if op in ("bundle", "results"):
+        fetch_artifacts(op, root)
         return
     if op == "setup":
         cfg = config(os.environ["INLINE"], os.environ["FILE"], os.environ.get("HISTORY_KEY", ""),
