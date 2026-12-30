@@ -1,7 +1,7 @@
-import subprocess
 import unittest
 from unittest.mock import patch
 
+import gh_read
 import wait_artifacts as w
 
 
@@ -65,12 +65,13 @@ class Worker(unittest.TestCase):
 
     @patch.object(w.time, "sleep")
     def test_deadline_and_api_failures(self, sleep):
-        error = subprocess.TimeoutExpired("gh", 25)
+        error = gh_read.Transient("no complete reply within 25s")
         with patch.object(w, "pages", side_effect=[error, READY]):
             w.wait(ENV)
-        with patch.object(w, "pages", side_effect=error) as read, self.assertRaises(subprocess.TimeoutExpired):
+        with patch.object(w, "pages", side_effect=error) as read, \
+                self.assertRaisesRegex(TimeoutError, "cli, libs.*within 25s"):
             w.wait(ENV)
-        self.assertEqual(read.call_count, 3)
+        self.assertEqual(read.call_count, gh_read.ATTEMPTS)
         with patch.object(w.time, "monotonic", side_effect=[1, 92]), self.assertRaises(TimeoutError):
             w.wait(ENV)
         for bad in (dict(NAMES=" "), dict(NAMES="x\nx"), dict(TIMEOUT="0"), dict(INTERVAL="-1")):

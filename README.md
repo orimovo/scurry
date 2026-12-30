@@ -90,6 +90,27 @@ arriving does not mean the producer has finished all its checks.
     path: bin
 ```
 
+## When GitHub is slow or late
+
+Scurry's reads of artifacts and job states are safe to repeat. Each request
+has its own timeout. Timeouts, broken connections, server errors and rate
+limits (honouring `Retry-After`) are tried again with a growing pause, up to
+8 consecutive failures. A wait never runs past its `timeout`, and each step
+that downloads worker files has 20 minutes. Workers and the
+verifier download their files with the same retries, including an artifact
+GitHub does not list yet, and check each archive's size and SHA-256 digest.
+That needs `actions: read` on those jobs. A refused request (401, 403 or a
+missing repository or run) and a wrong digest fail at once. When a limit is
+reached the error names what was awaited and what GitHub last said.
+
+A producer that fails before publishing wakes its workers. One that is
+cancelled or skipped publishes nothing. To end those waits early too, set
+`producers` on the worker to the job display names, one per line, for
+example `producers: build`. The names must match one job each, and the job
+needs `actions: read`. Without it the wait ends at `timeout`.
+
+## What a wait covers
+
 Waits cover exact, unexpired names in the current run. Use attempt-specific
 names for a full rerun. If partial reruns need immutable same-run inputs
 with stable names, set `producers` to their job display names, one per line.

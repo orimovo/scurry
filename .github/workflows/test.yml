@@ -76,6 +76,9 @@ jobs:
   verify:
     needs: [producer, workers]
     runs-on: ubuntu-24.04
+    # Callers' verifiers can lack actions: read. A public run stays readable.
+    permissions:
+      contents: read
     steps:
       - *checkout
       - uses: ./
