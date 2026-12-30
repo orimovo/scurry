@@ -11,6 +11,8 @@ from unittest.mock import patch
 import zipfile
 
 import gh_read
+import required
+import scurry
 import wait_artifacts
 
 # Plays the replies of a script in order for each endpoint, repeating the last.
@@ -193,6 +195,43 @@ class Reads(unittest.TestCase):
         self.serve(list=[listed(artifact("bundle", 1), artifact("bundle", 2))])
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             self.fetch()
+
+    def test_bundle_and_required_waits_stop_for_an_unsuccessful_producer(self):
+        env = dict(GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="11", PRODUCERS="release")
+        for conclusion in ("failure", "cancelled", "skipped"):
+            self.serve(list=[listed()], jobs=[jobs("completed", conclusion)])
+            for label in ("bundle", "required"):
+                now = [0]
+
+                def advance(seconds):
+                    now[0] += seconds
+
+                with self.subTest(conclusion=conclusion, wait=label), patch.dict(os.environ, env), \
+                        patch("time.monotonic", side_effect=lambda: now[0]), \
+                        patch("time.sleep", side_effect=advance), \
+                        self.assertRaisesRegex(RuntimeError, "release.*" + conclusion):
+                    if label == "bundle":
+                        scurry.wait("bundle", 600, 10)
+                    else:
+                        required.wait("o/r", "11", {"bundle"}, 600, 10, {"release"})
+                self.assertLess(now[0], 60)
+
+    def test_throttled_and_failing_downloads_and_job_lookups(self):
+        limited = {"status": 429, "headers": {"Retry-After": "45"}}
+        self.serve(list=[listed(self.payload())], zip=[limited, {"status": 500}, {"status": 504}, {"file": "a.zip"}],
+                   jobs=[{"status": 500}, limited, jobs("completed", "success")])
+        self.fetch()
+        self.assertEqual((self.pauses, self.calls("/zip")), ([45, 4, 8], 4))
+        data = gh_read.repeat("jobs", gh_read.time.monotonic() + 60, lambda: gh_read.pages(
+            "repos/o/r/actions/runs/11/jobs?per_page=100", gh_read.time.monotonic() + 60))
+        self.assertEqual(data[0]["jobs"][0]["conclusion"], "success")
+        self.assertEqual(self.pauses[3:], [2, 45])
+
+    def test_large_archive_arrives_whole(self):
+        content = os.urandom(1024 * 1024) * 64
+        self.serve(list=[listed(self.payload(zipped({"tests.tar.zst": content})))], zip=[{"file": "a.zip"}])
+        self.fetch()
+        self.assertEqual((self.root / "out/tests.tar.zst").read_bytes(), content)
 
     def test_duplicates_nobody_asked_for_do_not_matter(self):
         self.serve(list=[listed(artifact("bundle"), artifact("log", 1), artifact("log", 2))])

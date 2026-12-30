@@ -31,6 +31,12 @@ def finished(jobs, producers):
     return complete
 
 
+def check_producers(repo, run, producers, deadline):
+    """Raise once a named job of this run has ended without success."""
+    data = pages(f"repos/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100", deadline)
+    finished([j for page in data for j in page["jobs"] if j["run_id"] == int(run)], producers)
+
+
 class PollSchedule:
     """Fit early lookups inside the first interval without advancing backoff."""
 

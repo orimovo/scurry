@@ -103,6 +103,12 @@ That needs `actions: read` on those jobs. A refused request (401, 403 or a
 missing repository or run) and a wrong digest fail at once. When a limit is
 reached the error names what was awaited and what GitHub last said.
 
+A producer that fails before publishing wakes its workers. One that is
+cancelled or skipped publishes nothing. To end those waits early too, set
+`producers` on the worker to the job display names, one per line, for
+example `producers: build`. The names must match one job each, and the job
+needs `actions: read`. Without it the wait ends at `timeout`.
+
 ## What a wait covers
 
 Waits cover exact, unexpired names in the current run. Use attempt-specific

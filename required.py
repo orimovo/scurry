@@ -12,6 +12,7 @@ import time
 
 import gh_read
 import schedule
+from wait_artifacts import check_producers, lines
 
 
 def validate_names(names):
@@ -92,19 +93,23 @@ def unpack(package, name, target):
     print(f"Verified {len(files)} files from {name}")
 
 
-def wait(repo, run, expected, deadline, interval):
+def wait(repo, run, expected, deadline, interval, producers=()):
     """Poll until every input is listed, and return them by name."""
     endpoint = f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100"
     failures, said = 0, "nothing yet"
+    check_jobs_at = time.monotonic() + 30
     while time.monotonic() < deadline:
         after = 0
         try:
             ready = gh_read.live(gh_read.pages(endpoint, deadline), run, expected.__contains__)
-            failures = 0
             missing = sorted(expected - ready.keys())
             if not missing:
                 return {name: ready[name] for name in expected}
             said = "not listed: " + ", ".join(missing)
+            if producers and time.monotonic() >= check_jobs_at:
+                check_producers(repo, run, producers, deadline)
+                check_jobs_at = time.monotonic() + 45
+            failures = 0
         except gh_read.Transient as error:
             if time.monotonic() >= deadline and said != "nothing yet":
                 break  # A request cut short by the limit says nothing new.
@@ -129,7 +134,8 @@ def fetch(root):
     artifacts = {name: f"{base}-required-{name}" for name in names}
     repo, run = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
     deadline = time.monotonic() + int(os.environ["TIMEOUT"])
-    items = wait(repo, run, set(artifacts.values()), deadline, int(os.environ["INTERVAL"]))
+    items = wait(repo, run, set(artifacts.values()), deadline, int(os.environ["INTERVAL"]),
+                 lines(os.environ.get("PRODUCERS", "")))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         staged = Path(tmp) / "inputs"
         staged.mkdir()

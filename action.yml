@@ -45,6 +45,9 @@ inputs:
   index:
     description: Zero-based worker number
     default: '0'
+  producers:
+    description: Optional job display names of the producers, one per line. Stop waiting if one ends without success.
+    default: ''
   timeout:
     description: Maximum seconds to wait for the producer
     default: '600'
@@ -181,6 +184,7 @@ runs:
         GH_TOKEN: ${{ github.token }}
         INTERVAL: ${{ inputs.interval }}
         TIMEOUT: ${{ inputs.timeout }}
+        PRODUCERS: ${{ inputs.producers }}
       run: python3 "$GITHUB_ACTION_PATH/required.py" fetch
     - if: inputs.role == 'producer' && inputs.tools-key != '' && steps.tools.outputs.cache-hit != 'true'
       uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
@@ -312,6 +316,7 @@ runs:
         FAST_START: ${{ inputs.fast-start }}
         INTERVAL: ${{ inputs.interval }}
         TIMEOUT: ${{ inputs.timeout }}
+        PRODUCERS: ${{ inputs.producers }}
       run: python3 "$GITHUB_ACTION_PATH/scurry.py" wait
     # Our own download retries while GitHub's listing lags and checks the digest.
     - if: inputs.role == 'worker' || inputs.role == 'verify'

@@ -11,7 +11,7 @@ import gh_read
 import history as timing_history
 import schedule
 import required
-from wait_artifacts import PollSchedule
+from wait_artifacts import PollSchedule, check_producers, lines
 
 
 def check_history_key(value):
@@ -106,15 +106,20 @@ def wait(name, timeout, interval):
     deadline = start + timeout
     errors = 0
     said = "nothing yet"
+    producers = lines(os.environ.get("PRODUCERS", ""))
+    check_jobs_at = start + 30
     while (remaining := deadline - time.monotonic()) > 0:
         after = 0
         try:
             data = gh_read.page(endpoint + "?name=" + name, min(gh_read.CALL, remaining))
-            errors = 0
             for artifact in data["artifacts"]:
                 if artifact["name"] == name and not artifact["expired"]:
                     return
             said = "not listed yet"
+            if producers and time.monotonic() >= check_jobs_at:
+                check_producers(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"], producers, deadline)
+                check_jobs_at = time.monotonic() + 45
+            errors = 0
         except gh_read.Transient as error:
             if time.monotonic() >= deadline and said != "nothing yet":
                 break  # A request cut short by the limit says nothing new.
@@ -123,6 +128,8 @@ def wait(name, timeout, interval):
             print(f"GitHub read failed ({errors}/{gh_read.ATTEMPTS}): {said}", flush=True)
             if errors >= gh_read.ATTEMPTS:
                 break
+        except TimeoutError:
+            break
         now = time.monotonic()
         pause = cadence.pause(now, errors)
         if errors:
