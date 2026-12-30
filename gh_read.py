@@ -183,6 +183,20 @@ def find(repo, run, names, deadline, *, prefix=None):
     return repeat("artifact " + (prefix or ", ".join(names)), deadline, attempt)
 
 
+def drop_head(stream):
+    """Move the body to the start of its own file, so it is never on disk twice."""
+    source, target = stream.tell(), 0
+    while True:
+        stream.seek(source)
+        block = stream.read(1024 * 1024)
+        if not block:
+            break
+        stream.seek(target)
+        stream.write(block)
+        source, target = source + len(block), target + len(block)
+    stream.truncate(target)
+
+
 def unzip(path, destination):
     with zipfile.ZipFile(path) as archive:
         for entry in archive.infolist():
@@ -211,11 +225,10 @@ def download(repo, item, destination, deadline):
         archive = Path(folder) / "artifact.zip"
 
         def attempt():
-            with tempfile.TemporaryFile(dir=folder) as raw:
-                get(endpoint, min(limit, left(deadline, item["name"])), raw, missing_ok=True,
+            with archive.open("w+b") as out:
+                get(endpoint, min(limit, left(deadline, item["name"])), out, missing_ok=True,
                     binary=True, limit=most)
-                with archive.open("wb") as out:
-                    shutil.copyfileobj(raw, out)
+                drop_head(out)
 
         repeat("download of " + item["name"], deadline, attempt)
         # A wrong size or digest is never fetched again.
